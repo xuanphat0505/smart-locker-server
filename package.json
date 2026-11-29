@@ -17,6 +17,7 @@
     "backfill:activity-logs": "ts-node src/scripts/backfill-activity-logs.ts",
     "check:building-bank": "ts-node src/scripts/check-building-bank.ts",
     "setup:locker-boxes": "ts-node src/scripts/setup_locker_boxes.ts",
+    "test:assistant-injection": "ts-node src/scripts/test-assistant-injection.ts",
     "test:ai": "ts-node src/scripts/test-anti-spoofing.ts",
     "test:notifications": "ts-node src/scripts/test-notifications.ts",
     "test:notifications:clean": "ts-node src/scripts/clean-test-notifications.ts",
@@ -54,6 +55,7 @@
     "mqtt": "^5.15.2",
     "nodemailer": "^9.1.1",
     "onnxruntime-node": "^1.30.0",
+    "openai": "^7.64.0",
     "otplib": "^12.0.1",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
@@ -64,7 +66,8 @@
     "sepay-pg-node": "^1.0.0",
     "sharp": "^0.35.4",
     "socket.io": "^4.8.3",
-    "swagger-ui-express": "^5.0.1"
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.2.0",

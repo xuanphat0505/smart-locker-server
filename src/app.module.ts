@@ -21,6 +21,7 @@ import { AiModule } from './ai/ai.module';
 import { PaymentsModule } from './payments/payments.module';
 import { ActivityLogsModule } from './activity-logs/activity-logs.module';
 import { IssuesModule } from './issues/issues.module';
+import { AssistantModule } from './assistant/assistant.module';
 
 @Module({
   imports: [
@@ -49,6 +50,7 @@ import { IssuesModule } from './issues/issues.module';
     AiModule,
     ActivityLogsModule,
     IssuesModule,
+    AssistantModule,
   ],
   controllers: [AppController],
   providers: [AppService],
