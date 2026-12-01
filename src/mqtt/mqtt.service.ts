@@ -15,8 +15,22 @@ import { Locker } from '../lockers/schemas/locker.schema';
 import { LockerStatus } from '../lockers/enums';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { ActivityCategory, ActivityStatus } from '../activity-logs/enums/activity-log.enums';
-import { NotificationsGateway } from '../notifications/notifications.gateway';
+import {
+  BoxSensorState,
+  HardwareStatusPayload,
+  NotificationsGateway,
+} from '../notifications/notifications.gateway';
 import { normalizeCode, getErrorMessage } from '../common/utils/text.util';
+
+// Số ngăn tối đa nhận từ một bản tin nhịp tim, chặn mảng quá lớn từ bản tin MQTT
+const MQTT_MAX_BOXES = 64;
+
+// Trạng thái một ngăn nằm trong mảng boxes của bản tin nhịp tim
+interface MqttBoxPayload {
+  boxNumber?: number | string;
+  doorStatus?: string;
+  hasItem?: boolean;
+}
 
 // Cấu trúc dữ liệu bản tin trạng thái phần cứng nhận từ MQTT
 interface MqttStatusPayload {
@@ -27,6 +41,7 @@ interface MqttStatusPayload {
   doorStatus?: string;
   hasItem?: boolean;
   uptimeSec?: number;
+  boxes?: MqttBoxPayload[];
 }
 
 // Sự kiện cảm biến của một ngăn tủ được phát nội bộ cho các dịch vụ khác theo dõi mà không phụ thuộc ngược vào MqttService
@@ -238,13 +253,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           }
 
           // Chuyển tiếp trạng thái cảm biến tới phòng Socket của trạm tủ
-          this.notificationsGateway.notifyHardwareStatus(lockerCode, {
-            boxNumber,
-            event,
-            doorStatus,
-            hasItem,
-            timestamp: Date.now(),
-          });
+          this.notificationsGateway.notifyHardwareStatus(
+            lockerCode,
+            this.buildHardwareStatus(boxNumber, event, doorStatus, hasItem, data.boxes),
+          );
 
           // Phát bản tin cảm biến cho các dịch vụ nội bộ; bản tin ngoại tuyến không mang trạng thái cảm biến nên bỏ qua
           if (event !== 'OFFLINE' && boxNumber > 0) {
@@ -264,6 +276,39 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         `Lỗi khi đọc bản tin MQTT từ ${topic}: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
+  }
+
+  // Dựng bản tin gửi client: bản tin cấp ngăn kèm trạng thái cửa và hàng, bản tin cấp trạm chỉ kèm danh sách ngăn thật để client không đọc nhầm giá trị mặc định
+  private buildHardwareStatus(
+    boxNumber: number,
+    event: string,
+    doorStatus: 'OPEN' | 'CLOSED',
+    hasItem: boolean,
+    boxes?: MqttBoxPayload[],
+  ): HardwareStatusPayload {
+    const timestamp = Date.now();
+    if (boxNumber > 0) {
+      return { boxNumber, event, doorStatus, hasItem, timestamp };
+    }
+    return { boxNumber, event, boxes: this.parseBoxes(boxes), timestamp };
+  }
+
+  // Chuẩn hóa mảng boxes của bản tin nhịp tim: giới hạn số phần tử, bỏ phần tử sai kiểu, số ngăn ngoài khoảng hoặc trùng
+  private parseBoxes(boxes?: MqttBoxPayload[]): BoxSensorState[] | undefined {
+    if (!Array.isArray(boxes)) return undefined;
+    const seen = new Set<number>();
+    return boxes.slice(0, MQTT_MAX_BOXES).flatMap((box: unknown) => {
+      if (!box || typeof box !== 'object') return [];
+      const { boxNumber: rawNumber, doorStatus: rawDoor, hasItem } = box as MqttBoxPayload;
+      const boxNumber = Number(rawNumber);
+      const doorStatus = typeof rawDoor === 'string' ? rawDoor.toUpperCase() : '';
+      const isValidNumber =
+        Number.isInteger(boxNumber) && boxNumber >= 1 && boxNumber <= MQTT_MAX_BOXES;
+      if (!isValidNumber || seen.has(boxNumber)) return [];
+      if (doorStatus !== 'OPEN' && doorStatus !== 'CLOSED') return [];
+      seen.add(boxNumber);
+      return [{ boxNumber, doorStatus, hasItem: hasItem === true }];
+    });
   }
 
   // Phát bản tin mở khóa Solenoid ngăn tủ tới phần cứng ESP32
