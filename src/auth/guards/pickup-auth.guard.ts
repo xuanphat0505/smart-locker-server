@@ -4,18 +4,44 @@ import {
   ExecutionContext,
   UnauthorizedException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
+import { timingSafeEqual } from 'crypto';
 import { Locker } from '../../lockers/schemas/locker.schema';
+import { normalizeCode } from '../../common/utils/text.util';
 
 // Nguồn xác thực của yêu cầu lấy hàng: thiết bị trạm tủ dùng API key hoặc ứng dụng di động dùng JWT
 export const PICKUP_AUTH_SOURCE = { DEVICE: 'DEVICE', MOBILE: 'MOBILE' } as const;
 
+// Thông tin xác thực mà guard gắn vào request để controller dùng lại
+export interface PickupAuthRequest {
+  authSource?: string;
+  locker?: { code: string };
+}
+
 // Yêu cầu đến từ thiết bị Kiosk của trạm tủ, không phải từ ứng dụng di động
 export function isKioskRequest(authSource?: string): boolean {
   return authSource === PICKUP_AUTH_SOURCE.DEVICE;
+}
+
+// Với Kiosk, mã trạm trong body phải trùng trạm sở hữu API key, để key của trạm này không mở được trạm khác
+export function assertKioskLockerMatch(request: PickupAuthRequest, lockerCode?: string): void {
+  if (!isKioskRequest(request.authSource)) return;
+  const ownCode = request.locker?.code;
+  if (!ownCode || normalizeCode(lockerCode ?? '') !== normalizeCode(ownCode)) {
+    throw new ForbiddenException('Thiết bị chỉ được thao tác trên trạm tủ của chính mình');
+  }
+}
+
+// So khớp API key theo thời gian cố định để không lộ thông tin qua độ trễ phản hồi
+function isSameApiKey(expected: string | undefined, received: string): boolean {
+  if (!expected) return false;
+  const a = Buffer.from(expected);
+  const b = Buffer.from(received);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 @Injectable()
@@ -42,7 +68,7 @@ export class PickupAuthGuard implements CanActivate {
         .findOne({ code: String(lockerCode).trim().toUpperCase() })
         .select('+apiKey');
 
-      if (!locker || locker.apiKey !== apiKey) {
+      if (!locker || !isSameApiKey(locker.apiKey, String(apiKey))) {
         throw new UnauthorizedException(
           'Mã API Key của thiết bị không chính xác hoặc trạm tủ không tồn tại',
         );

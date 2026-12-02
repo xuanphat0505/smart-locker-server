@@ -19,6 +19,13 @@ export enum BoxSize {
   LARGE = 'LARGE', // Ngăn lớn (35x40x45cm) cho thùng hàng to, thiết bị gia dụng
 }
 
+// Thứ hạng kích cỡ ngăn từ nhỏ đến lớn để so sánh khả năng chứa kiện hàng
+export const BOX_SIZE_RANK: Record<BoxSize, number> = {
+  [BoxSize.SMALL]: 1,
+  [BoxSize.MEDIUM]: 2,
+  [BoxSize.LARGE]: 3,
+};
+
 // Định nghĩa trạng thái đóng mở cơ học của cánh cửa ngăn tủ từ cảm biến từ
 export enum DoorStatus {
   CLOSED = 'CLOSED', // Cánh cửa đang đóng kín chốt

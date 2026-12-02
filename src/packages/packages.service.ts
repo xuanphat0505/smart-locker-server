@@ -28,7 +28,8 @@ import {
 } from './dto';
 import { PaginationQueryDto } from '../common/dto/pagination.dto';
 import { PackageStatus } from './enums';
-import { BoxSize, BoxStatus, DoorStatus, LockerAction } from '../lockers/enums';
+import { BOX_SIZE_RANK, BoxSize, BoxStatus, DoorStatus, LockerAction } from '../lockers/enums';
+import { findPreferredBoxSize } from './utils/box-size.util';
 import { Role } from '../auth/enums/role.enum';
 import { ApprovalStatus } from '../users/enums/approval-status.enum';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -90,6 +91,18 @@ const APP_PICKUP_MAX_FAILURES = 5;
 const APP_PICKUP_WINDOW_MS = 15 * 60 * 1000;
 const APP_PICKUP_LOCK_MS = 15 * 60 * 1000;
 
+// Khóa nhập mã tại màn hình Kiosk của một trạm 5 phút khi có 20 lần sai trong 5 phút (mọi người dùng chung màn hình nên ngưỡng cao hơn ứng dụng)
+const KIOSK_PICKUP_MAX_FAILURES = 20;
+const KIOSK_PICKUP_WINDOW_MS = 5 * 60 * 1000;
+const KIOSK_PICKUP_LOCK_MS = 5 * 60 * 1000;
+
+// Bộ đếm lần sai áp cho một yêu cầu lấy hàng cùng khóa định danh của nó
+interface PickupAttempt {
+  limiter: PickupAttemptLimiter;
+  key: string;
+  resetOnSuccess: boolean;
+}
+
 // Khóa nhận diện khuôn mặt tại một trạm 5 phút khi có 10 lần thất bại trong 5 phút
 const FACE_PICKUP_MAX_FAILURES = 10;
 const FACE_PICKUP_WINDOW_MS = 5 * 60 * 1000;
@@ -103,6 +116,12 @@ export class PackagesService {
     APP_PICKUP_MAX_FAILURES,
     APP_PICKUP_WINDOW_MS,
     APP_PICKUP_LOCK_MS,
+  );
+
+  private readonly kioskPickupLimiter = new PickupAttemptLimiter(
+    KIOSK_PICKUP_MAX_FAILURES,
+    KIOSK_PICKUP_WINDOW_MS,
+    KIOSK_PICKUP_LOCK_MS,
   );
 
   private readonly facePickupLimiter = new PickupAttemptLimiter(
@@ -128,14 +147,31 @@ export class PackagesService {
     private readonly configService: ConfigService,
   ) {}
 
-  // Tạo khóa đếm lần sai theo trạm và tài khoản, trả về null với Kiosk hoặc khi thiếu mã tài khoản
-  private buildAppAttemptKey(
+  // Chọn bộ đếm lần sai: Kiosk đếm chung theo trạm, ứng dụng đếm theo trạm và tài khoản; null khi ứng dụng thiếu mã tài khoản
+  private resolvePickupAttempt(
     lockerCode: string,
     authSource?: string,
     actorId?: string,
-  ): string | null {
-    if (isKioskRequest(authSource) || !actorId) return null;
-    return `${lockerCode}:${actorId}`;
+  ): PickupAttempt | null {
+    if (isKioskRequest(authSource)) {
+      return { limiter: this.kioskPickupLimiter, key: lockerCode, resetOnSuccess: false };
+    }
+    if (!actorId) return null;
+    return {
+      limiter: this.appPickupLimiter,
+      key: `${lockerCode}:${actorId}`,
+      resetOnSuccess: true,
+    };
+  }
+
+  // Ghi một lần nhập mã sai vào bộ đếm tương ứng
+  private recordPickupFailure(attempt: PickupAttempt | null): void {
+    attempt?.limiter.recordFailure(attempt.key);
+  }
+
+  // Xóa bộ đếm sau khi nhập đúng; bộ đếm chung của Kiosk không xóa để một lượt đúng không xóa dấu vết dò mã của người khác
+  private resetPickupAttempt(attempt: PickupAttempt | null): void {
+    if (attempt?.resetOnSuccess) attempt.limiter.reset(attempt.key);
   }
 
   // Chặn thao tác khi khóa đếm đang bị khóa do nhập sai quá nhiều lần
@@ -228,31 +264,17 @@ export class PackagesService {
     }
 
     // Kiểm tra cấp bậc kích thước ngăn tủ có đủ chứa kiện hàng không
-    const sizeRank: Record<BoxSize, number> = {
-      [BoxSize.SMALL]: 1,
-      [BoxSize.MEDIUM]: 2,
-      [BoxSize.LARGE]: 3,
-    };
-
-    if (sizeRank[box.size] < sizeRank[dto.boxSize]) {
+    if (BOX_SIZE_RANK[box.size] < BOX_SIZE_RANK[dto.boxSize]) {
       throw new BadRequestException(
         `Ngăn tủ số #${dto.boxNumber} (Cỡ ${box.size}) không đủ chứa kiện hàng (Cỡ ${dto.boxSize}). Vui lòng chọn ngăn lớn hơn hoặc bằng.`,
       );
     }
 
+    // Chỉ cho dùng ngăn lớn hơn cần thiết khi các ngăn nhỏ hơn mà vẫn đủ chứa đã hết
+    await this.assertPreferredBoxSize(locker._id, box.size, dto.boxSize);
+
     // Ngăn được ghi nhận trống nhưng cảm biến vừa báo có vật thì không cho gửi chồng, cần người vận hành kiểm tra
-    if (
-      isSensorReportingItem(
-        box.lastSensor
-          ? {
-              doorStatus: box.lastSensor.doorStatus,
-              hasItem: box.lastSensor.hasItem,
-              at: new Date(box.lastSensor.at).getTime(),
-            }
-          : null,
-        Date.now(),
-      )
-    ) {
+    if (this.isBoxReportingItem(box)) {
       throw new ConflictException(
         `Cảm biến báo ngăn số ${dto.boxNumber} đang có vật bên trong, vui lòng chọn ngăn khác hoặc báo Ban Quản Lý kiểm tra`,
       );
@@ -364,6 +386,39 @@ export class PackagesService {
         boxNumber: newPackage.boxNumber,
       },
     };
+  }
+
+  // Cảm biến mới nhất báo ngăn đang có vật dù hệ thống ghi nhận ngăn trống
+  private isBoxReportingItem(box: Pick<Box, 'lastSensor'>): boolean {
+    return isSensorReportingItem(
+      box.lastSensor
+        ? {
+            doorStatus: box.lastSensor.doorStatus,
+            hasItem: box.lastSensor.hasItem,
+            at: new Date(box.lastSensor.at).getTime(),
+          }
+        : null,
+      Date.now(),
+    );
+  }
+
+  // Từ chối ngăn lớn hơn cần thiết khi trạm vẫn còn ngăn nhỏ hơn đủ chứa kiện; ngăn bị cảm biến báo có vật không được tính là còn trống
+  private async assertPreferredBoxSize(
+    lockerId: Types.ObjectId,
+    chosenSize: BoxSize,
+    parcelSize: BoxSize,
+  ): Promise<void> {
+    const availableBoxes = await this.boxModel
+      .find({ lockerId, status: BoxStatus.AVAILABLE })
+      .select('size lastSensor');
+    const usableBoxes = availableBoxes.filter((candidate) => !this.isBoxReportingItem(candidate));
+
+    const preferred = findPreferredBoxSize(usableBoxes, parcelSize);
+    if (preferred && BOX_SIZE_RANK[chosenSize] > BOX_SIZE_RANK[preferred]) {
+      throw new BadRequestException(
+        `Trạm vẫn còn ngăn cỡ ${preferred} phù hợp với kiện hàng cỡ ${parcelSize}, vui lòng chọn ngăn cỡ ${preferred} trước`,
+      );
+    }
   }
 
   // Tra cứu kết quả lượt gửi bằng mã xác nhận của tài xế; chỉ trả OTP sau khi đã được cảm biến xác nhận và trong thời gian ngắn
@@ -846,8 +901,8 @@ export class PackagesService {
       );
     }
 
-    const attemptKey = this.buildAppAttemptKey(locker.code, authSource, actorId);
-    this.assertNotLockedOut(this.appPickupLimiter, attemptKey);
+    const attempt = this.resolvePickupAttempt(locker.code, authSource, actorId);
+    if (attempt) this.assertNotLockedOut(attempt.limiter, attempt.key);
 
     // Kiểm tra tính hợp lệ của mã QR Token động nếu được gửi kèm để chứng minh cự ly gần
     if (dto.qrProofToken) {
@@ -871,14 +926,14 @@ export class PackagesService {
     });
 
     if (!pkg) {
-      if (attemptKey) this.appPickupLimiter.recordFailure(attemptKey);
+      this.recordPickupFailure(attempt);
       throw buildPickupError(
         HttpStatus.BAD_REQUEST,
         PickupErrorCode.CODE_INVALID,
         'Mã OTP không chính xác hoặc bưu kiện đã được lấy trước đó',
       );
     }
-    if (attemptKey) this.appPickupLimiter.reset(attemptKey);
+    this.resetPickupAttempt(attempt);
 
     if (pkg.lockedUntil && pkg.lockedUntil > new Date()) {
       throw buildPickupError(
@@ -923,8 +978,8 @@ export class PackagesService {
       );
     }
 
-    const attemptKey = this.buildAppAttemptKey(locker.code, authSource, actorId);
-    this.assertNotLockedOut(this.appPickupLimiter, attemptKey);
+    const attempt = this.resolvePickupAttempt(locker.code, authSource, actorId);
+    if (attempt) this.assertNotLockedOut(attempt.limiter, attempt.key);
 
     const pkg = await this.packageModel.findOne({
       lockerId: locker._id,
@@ -935,14 +990,14 @@ export class PackagesService {
     });
 
     if (!pkg) {
-      if (attemptKey) this.appPickupLimiter.recordFailure(attemptKey);
+      this.recordPickupFailure(attempt);
       throw buildPickupError(
         HttpStatus.BAD_REQUEST,
         PickupErrorCode.CODE_INVALID,
         'Mã QR không hợp lệ hoặc bưu kiện đã được lấy trước đó',
       );
     }
-    if (attemptKey) this.appPickupLimiter.reset(attemptKey);
+    this.resetPickupAttempt(attempt);
 
     // Kiểm tra phí dịch vụ và tính hợp lệ của thời hạn nhận hàng
     const paymentRequired = await this.buildPaymentRequiredResult(

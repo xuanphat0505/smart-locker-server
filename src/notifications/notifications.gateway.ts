@@ -4,12 +4,31 @@ import {
   SubscribeMessage,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
   ConnectedSocket,
   MessageBody,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { Logger } from '@nestjs/common';
 import { normalizeCode } from '../common/utils/text.util';
+import { DepositCredential, SocketAccessService, SocketUser } from './socket-access.service';
+
+// Trạng thái cảm biến của một ngăn trong bản tin tổng hợp của trạm
+export interface BoxSensorState {
+  boxNumber: number;
+  doorStatus: 'OPEN' | 'CLOSED';
+  hasItem: boolean;
+}
+
+// Bản tin phần cứng gửi tới client: bản tin cấp ngăn có doorStatus và hasItem, bản tin cấp trạm (boxNumber 0) chỉ có danh sách boxes
+export interface HardwareStatusPayload {
+  boxNumber: number;
+  event: string;
+  doorStatus?: 'OPEN' | 'CLOSED';
+  hasItem?: boolean;
+  boxes?: BoxSensorState[];
+  timestamp?: number;
+}
 
 @WebSocketGateway({
   cors: {
@@ -18,11 +37,29 @@ import { normalizeCode } from '../common/utils/text.util';
   },
   namespace: '/notifications',
 })
-export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class NotificationsGateway
+  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
+{
   @WebSocketServer()
   server: Server;
 
   private readonly logger = new Logger(NotificationsGateway.name);
+
+  constructor(private readonly socketAccess: SocketAccessService) {}
+
+  // Xác thực lúc bắt tay: không gửi token là khách (chỉ vào phòng trạm bằng mã lượt gửi), token sai thì từ chối để client tự kết nối lại với token mới
+  afterInit(server: Server): void {
+    server.use((socket, next) => {
+      const auth = socket.handshake.auth as { token?: unknown } | undefined;
+      this.socketAccess
+        .authenticate(auth?.token)
+        .then((user) => {
+          (socket.data as { user?: SocketUser | null }).user = user;
+          next();
+        })
+        .catch(() => next(new Error('UNAUTHORIZED')));
+    });
+  }
 
   // Xử lý khi có client (Web Admin hoặc Mobile) kết nối tới kênh thông báo
   handleConnection(client: Socket): void {
@@ -34,21 +71,34 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     this.logger.log(`Client ngắt kết nối Socket: ${client.id}`);
   }
 
-  // Cho phép Web Admin đăng ký nhận thông báo theo Tòa Nhà cụ thể
+  // Lấy người dùng đã xác thực gắn vào kết nối, null nếu là khách
+  private getUser(client: Socket): SocketUser | null {
+    return (client.data as { user?: SocketUser | null }).user ?? null;
+  }
+
+  // Báo client bị từ chối vào phòng để giao diện xử lý thay vì chờ mãi
+  private denyJoin(client: Socket, room: string): void {
+    this.logger.warn(`Từ chối client ${client.id} vào phòng ${room}`);
+    client.emit('join_denied', { room });
+  }
+
+  // Cho phép quản trị viên và cư dân đã duyệt đăng ký nhận thông báo của đúng tòa nhà mình
   @SubscribeMessage('join_building')
   async handleJoinBuilding(
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: { buildingId: string },
   ): Promise<void> {
-    if (payload?.buildingId) {
-      const roomName = `building_${payload.buildingId}`;
-      await client.join(roomName);
-      this.logger.log(`Client ${client.id} đã tham gia phòng: ${roomName}`);
-      client.emit('joined_building', {
-        room: roomName,
-        message: 'Tham gia phòng nhận thông báo tòa nhà thành công',
-      });
+    if (!this.socketAccess.canJoinBuilding(this.getUser(client), payload?.buildingId)) {
+      this.denyJoin(client, 'building');
+      return;
     }
+    const roomName = `building_${payload.buildingId}`;
+    await client.join(roomName);
+    this.logger.log(`Client ${client.id} đã tham gia phòng: ${roomName}`);
+    client.emit('joined_building', {
+      room: roomName,
+      message: 'Tham gia phòng nhận thông báo tòa nhà thành công',
+    });
   }
 
   // Cho phép Admin rời khỏi phòng của tòa nhà
@@ -64,34 +114,41 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     }
   }
 
-  // Cho phép Cư dân join phòng cá nhân để nhận kết quả phê duyệt ngay trên app
+  // Cư dân vào phòng cá nhân của chính mình; mã phòng lấy từ token, bỏ qua residentId client gửi lên
   @SubscribeMessage('join_resident')
-  async handleJoinResident(
-    @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { residentId: string },
-  ): Promise<void> {
-    if (payload?.residentId) {
-      const roomName = `resident_${payload.residentId}`;
-      await client.join(roomName);
-      this.logger.log(`Cư dân ${client.id} đã tham gia phòng: ${roomName}`);
+  async handleJoinResident(@ConnectedSocket() client: Socket): Promise<void> {
+    const user = this.getUser(client);
+    if (!user) {
+      this.denyJoin(client, 'resident');
+      return;
     }
+    const roomName = `resident_${user.userId}`;
+    await client.join(roomName);
+    this.logger.log(`Cư dân ${client.id} đã tham gia phòng: ${roomName}`);
   }
 
-  // Cho phép Mobile App tham gia phòng theo dõi trạng thái trạm tủ đồ IoT thời gian thực
+  // Cho phép theo dõi trạm tủ khi có quyền theo tòa nhà hoặc có mã lượt gửi đang chờ tại trạm
   @SubscribeMessage('join_locker')
   async handleJoinLocker(
     @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { lockerCode: string },
+    @MessageBody() payload: { lockerCode: string } & DepositCredential,
   ): Promise<void> {
-    if (payload?.lockerCode) {
-      const roomName = `locker_${normalizeCode(payload.lockerCode)}`;
-      await client.join(roomName);
-      this.logger.log(`Client ${client.id} đã tham gia phòng tủ: ${roomName}`);
-      client.emit('joined_locker', {
-        room: roomName,
-        message: `Đã kết nối phòng trạm tủ ${normalizeCode(payload.lockerCode)}`,
-      });
+    const allowed = await this.socketAccess.canJoinLocker(
+      this.getUser(client),
+      payload?.lockerCode,
+      payload,
+    );
+    if (!allowed) {
+      this.denyJoin(client, 'locker');
+      return;
     }
+    const roomName = `locker_${normalizeCode(payload.lockerCode)}`;
+    await client.join(roomName);
+    this.logger.log(`Client ${client.id} đã tham gia phòng tủ: ${roomName}`);
+    client.emit('joined_locker', {
+      room: roomName,
+      message: `Đã kết nối phòng trạm tủ ${normalizeCode(payload.lockerCode)}`,
+    });
   }
 
   // Cho phép Mobile App rời khỏi phòng theo dõi trạm tủ
@@ -108,19 +165,10 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
   }
 
   // Phát sóng trạng thái cảm biến phần cứng tủ đồ tới các client đang theo dõi trạm
-  notifyHardwareStatus(
-    lockerCode: string,
-    eventData: {
-      boxNumber: number;
-      event: string;
-      doorStatus: 'OPEN' | 'CLOSED';
-      hasItem: boolean;
-      timestamp?: number;
-    },
-  ): void {
+  notifyHardwareStatus(lockerCode: string, eventData: HardwareStatusPayload): void {
     const roomName = `locker_${normalizeCode(lockerCode)}`;
     this.logger.log(
-      `Phát sự kiện HARDWARE_STATUS tới phòng ${roomName}: [${eventData.event}] Ngăn #${eventData.boxNumber}, Cửa: ${eventData.doorStatus}, Hàng: ${eventData.hasItem}`,
+      `Phát sự kiện HARDWARE_STATUS tới phòng ${roomName}: [${eventData.event}] Ngăn #${eventData.boxNumber}, Cửa: ${eventData.doorStatus ?? '-'}, Hàng: ${eventData.hasItem ?? '-'}`,
     );
     this.server.to(roomName).emit('HARDWARE_STATUS', {
       lockerCode: normalizeCode(lockerCode),
@@ -213,7 +261,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     });
   }
 
-  // Phát thông báo bưu kiện mới đã đến ngăn tủ cho Cư Dân
+  // Phát thông báo bưu kiện mới: phòng của người nhận có mã OTP, phòng tòa nhà chỉ nhận bản không có OTP vì mọi cư dân trong tòa đều ở phòng này
   notifyPackageDropOff(
     residentId: string,
     buildingId: string,
@@ -231,16 +279,25 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     const residentRoom = `resident_${residentId}`;
     const buildingRoom = `building_${buildingId}`;
 
-    const eventPayload = {
-      type: 'PACKAGE_NEW',
-      title: `Bưu kiện mới tại Ngăn #${packageInfo.boxNumber}!`,
-      message: `Đơn hàng ${packageInfo.trackingNumber} từ ${packageInfo.carrierName} đã được đặt tại Ngăn #${packageInfo.boxNumber} (${packageInfo.lockerName}). Mã OTP nhận hàng: ${packageInfo.pinCode}`,
-      package: packageInfo,
-      timestamp: new Date().toISOString(),
-    };
+    const { pinCode, ...publicInfo } = packageInfo;
+    const title = `Bưu kiện mới tại Ngăn #${packageInfo.boxNumber}!`;
+    const baseMessage = `Đơn hàng ${packageInfo.trackingNumber} từ ${packageInfo.carrierName} đã được đặt tại Ngăn #${packageInfo.boxNumber} (${packageInfo.lockerName}).`;
+    const timestamp = new Date().toISOString();
 
-    this.server.to(residentRoom).emit('PACKAGE_NEW', eventPayload);
-    this.server.to(buildingRoom).emit('PACKAGE_NEW', eventPayload);
+    this.server.to(residentRoom).emit('PACKAGE_NEW', {
+      type: 'PACKAGE_NEW',
+      title,
+      message: `${baseMessage} Mã OTP nhận hàng: ${pinCode}`,
+      package: packageInfo,
+      timestamp,
+    });
+    this.server.to(buildingRoom).emit('PACKAGE_NEW', {
+      type: 'PACKAGE_NEW',
+      title,
+      message: baseMessage,
+      package: publicInfo,
+      timestamp,
+    });
   }
 
   // Báo tức thì cho cư dân có bưu kiện sắp hết hạn hoặc đã quá hạn lưu kho để app làm mới hộp thư

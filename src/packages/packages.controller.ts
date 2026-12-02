@@ -30,7 +30,12 @@ import { PaginationQueryDto } from '../common/dto/pagination.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Throttle } from '@nestjs/throttler';
-import { PickupAuthGuard, isKioskRequest } from '../auth/guards/pickup-auth.guard';
+import {
+  PickupAuthGuard,
+  assertKioskLockerMatch,
+  isKioskRequest,
+} from '../auth/guards/pickup-auth.guard';
+import type { PickupAuthRequest } from '../auth/guards/pickup-auth.guard';
 import { PickupThrottlerGuard } from '../auth/guards/pickup-throttler.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { Role } from '../auth/enums/role.enum';
@@ -101,8 +106,9 @@ export class PackagesController {
   @ApiPickupOtpDoc()
   async pickupWithOtp(
     @Body() dto: PickupOtpDto,
-    @Request() req: { authSource: string; user?: { sub?: string } },
+    @Request() req: PickupAuthRequest & { user?: { sub?: string } },
   ) {
+    assertKioskLockerMatch(req, dto.lockerCode);
     return this.packagesService.pickupWithOtp(dto, req?.authSource, req?.user?.sub);
   }
 
@@ -113,8 +119,9 @@ export class PackagesController {
   @ApiPickupQrDoc()
   async pickupWithQr(
     @Body() dto: PickupQrDto,
-    @Request() req: { authSource: string; user?: { sub?: string } },
+    @Request() req: PickupAuthRequest & { user?: { sub?: string } },
   ) {
+    assertKioskLockerMatch(req, dto.lockerCode);
     return this.packagesService.pickupWithQr(dto, req?.authSource, req?.user?.sub);
   }
 
@@ -125,19 +132,20 @@ export class PackagesController {
   @ApiPickupFaceDoc()
   @UseInterceptors(FileInterceptor('file'))
   async pickupWithFace(
-    @Request() req: { authSource: string },
+    @Request() req: PickupAuthRequest,
     @UploadedFile() file?: Express.Multer.File,
     @Body() dto?: PickupFaceDto,
-    @Headers('x-locker-code') lockerCodeHeader?: string,
   ) {
     // Ảnh khuôn mặt chỉ được nhận từ camera của trạm tủ, không nhận từ ứng dụng di động
     if (!isKioskRequest(req?.authSource)) {
       throw new ForbiddenException('Nhận diện khuôn mặt chỉ khả dụng trực tiếp tại trạm tủ');
     }
+    if (dto?.lockerCode) assertKioskLockerMatch(req, dto.lockerCode);
 
+    // Luôn dùng trạm đã xác thực bằng API key, không tin mã trạm trong body
     const finalDto: PickupFaceDto = {
       ...(dto || { lockerCode: '' }),
-      lockerCode: dto?.lockerCode || lockerCodeHeader || '',
+      lockerCode: req.locker?.code ?? '',
     };
     return this.packagesService.pickupWithFace(finalDto, file);
   }
