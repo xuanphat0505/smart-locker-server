@@ -28,7 +28,8 @@ import {
 } from './dto';
 import { PaginationQueryDto } from '../common/dto/pagination.dto';
 import { PackageStatus } from './enums';
-import { BoxSize, BoxStatus, DoorStatus, LockerAction } from '../lockers/enums';
+import { BOX_SIZE_RANK, BoxSize, BoxStatus, DoorStatus, LockerAction } from '../lockers/enums';
+import { findPreferredBoxSize } from './utils/box-size.util';
 import { Role } from '../auth/enums/role.enum';
 import { ApprovalStatus } from '../users/enums/approval-status.enum';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -263,31 +264,17 @@ export class PackagesService {
     }
 
     // Kiểm tra cấp bậc kích thước ngăn tủ có đủ chứa kiện hàng không
-    const sizeRank: Record<BoxSize, number> = {
-      [BoxSize.SMALL]: 1,
-      [BoxSize.MEDIUM]: 2,
-      [BoxSize.LARGE]: 3,
-    };
-
-    if (sizeRank[box.size] < sizeRank[dto.boxSize]) {
+    if (BOX_SIZE_RANK[box.size] < BOX_SIZE_RANK[dto.boxSize]) {
       throw new BadRequestException(
         `Ngăn tủ số #${dto.boxNumber} (Cỡ ${box.size}) không đủ chứa kiện hàng (Cỡ ${dto.boxSize}). Vui lòng chọn ngăn lớn hơn hoặc bằng.`,
       );
     }
 
+    // Chỉ cho dùng ngăn lớn hơn cần thiết khi các ngăn nhỏ hơn mà vẫn đủ chứa đã hết
+    await this.assertPreferredBoxSize(locker._id, box.size, dto.boxSize);
+
     // Ngăn được ghi nhận trống nhưng cảm biến vừa báo có vật thì không cho gửi chồng, cần người vận hành kiểm tra
-    if (
-      isSensorReportingItem(
-        box.lastSensor
-          ? {
-              doorStatus: box.lastSensor.doorStatus,
-              hasItem: box.lastSensor.hasItem,
-              at: new Date(box.lastSensor.at).getTime(),
-            }
-          : null,
-        Date.now(),
-      )
-    ) {
+    if (this.isBoxReportingItem(box)) {
       throw new ConflictException(
         `Cảm biến báo ngăn số ${dto.boxNumber} đang có vật bên trong, vui lòng chọn ngăn khác hoặc báo Ban Quản Lý kiểm tra`,
       );
@@ -399,6 +386,39 @@ export class PackagesService {
         boxNumber: newPackage.boxNumber,
       },
     };
+  }
+
+  // Cảm biến mới nhất báo ngăn đang có vật dù hệ thống ghi nhận ngăn trống
+  private isBoxReportingItem(box: Pick<Box, 'lastSensor'>): boolean {
+    return isSensorReportingItem(
+      box.lastSensor
+        ? {
+            doorStatus: box.lastSensor.doorStatus,
+            hasItem: box.lastSensor.hasItem,
+            at: new Date(box.lastSensor.at).getTime(),
+          }
+        : null,
+      Date.now(),
+    );
+  }
+
+  // Từ chối ngăn lớn hơn cần thiết khi trạm vẫn còn ngăn nhỏ hơn đủ chứa kiện; ngăn bị cảm biến báo có vật không được tính là còn trống
+  private async assertPreferredBoxSize(
+    lockerId: Types.ObjectId,
+    chosenSize: BoxSize,
+    parcelSize: BoxSize,
+  ): Promise<void> {
+    const availableBoxes = await this.boxModel
+      .find({ lockerId, status: BoxStatus.AVAILABLE })
+      .select('size lastSensor');
+    const usableBoxes = availableBoxes.filter((candidate) => !this.isBoxReportingItem(candidate));
+
+    const preferred = findPreferredBoxSize(usableBoxes, parcelSize);
+    if (preferred && BOX_SIZE_RANK[chosenSize] > BOX_SIZE_RANK[preferred]) {
+      throw new BadRequestException(
+        `Trạm vẫn còn ngăn cỡ ${preferred} phù hợp với kiện hàng cỡ ${parcelSize}, vui lòng chọn ngăn cỡ ${preferred} trước`,
+      );
+    }
   }
 
   // Tra cứu kết quả lượt gửi bằng mã xác nhận của tài xế; chỉ trả OTP sau khi đã được cảm biến xác nhận và trong thời gian ngắn
