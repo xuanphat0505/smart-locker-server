@@ -1,13 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import {
-  IsEnum,
-  IsMongoId,
-  IsOptional,
-  IsString,
-  Matches,
-  MaxLength,
-} from 'class-validator';
+import { IsEnum, IsMongoId, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { PaginationQueryDto } from '../../common/dto/pagination.dto';
 import { PackageStatus } from '../enums';
 
@@ -24,16 +17,14 @@ export class QueryAdminPackagesDto extends PaginationQueryDto {
   lockerId?: string;
 
   @ApiPropertyOptional({
-    description:
-      'Mã tòa nhà (chỉ System Admin; Building Admin luôn bị ép về tòa của mình)',
+    description: 'Mã tòa nhà (chỉ System Admin; Building Admin luôn bị ép về tòa của mình)',
   })
   @IsOptional()
   @IsMongoId({ message: 'Mã tòa nhà không hợp lệ' })
   buildingId?: string;
 
   @ApiPropertyOptional({
-    description:
-      'Từ khóa theo mã vận đơn, SĐT người nhận hoặc tài xế, hoặc tên người nhận',
+    description: 'Từ khóa theo mã vận đơn, SĐT người nhận hoặc tài xế, hoặc tên người nhận',
   })
   @IsOptional()
   @IsString()

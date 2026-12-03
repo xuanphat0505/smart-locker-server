@@ -74,12 +74,12 @@ describe('AgentLoop', () => {
     );
     const execute = jest.fn().mockResolvedValue({
       output: { parcels: [1] },
-      display: { type: 'parcels', parcels: [] },
+      display: { type: 'confirm', actionId: 'action-1', title: 'Xác nhận', lines: [] },
     });
 
     const { events, state } = await runLoop(buildLoop(llm, execute));
 
-    expect(events.map((event) => event.type)).toEqual(['tool', 'parcels', 'tool', 'delta']);
+    expect(events.map((event) => event.type)).toEqual(['tool', 'confirm', 'tool', 'delta']);
     expect(state.reply).toBe('Bạn có 1 kiện.');
     expect(state.usage).toEqual({ inputTokens: 5, outputTokens: 3 });
 
@@ -89,7 +89,7 @@ describe('AgentLoop', () => {
     expect(secondRound[2]).toEqual({
       role: 'tool',
       toolCallId: 'call-1',
-      content: JSON.stringify({ parcels: [1] }),
+      content: JSON.stringify({ untrusted_data: { parcels: [1] } }),
     });
   });
 

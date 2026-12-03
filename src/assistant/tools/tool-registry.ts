@@ -4,7 +4,13 @@ import { LlmToolCall, LlmToolDefinition } from '../llm/llm-provider.interface';
 import { CreateIssueTool } from './create-issue.tool';
 import { GetMyPackagesTool } from './get-my-packages.tool';
 import { GetPackageDetailTool } from './get-package-detail.tool';
+import { GetMyIssuesTool } from './get-my-issues.tool';
+import { GetIssueDetailTool } from './get-issue-detail.tool';
+import { GetStoragePricingTool } from './get-storage-pricing.tool';
+import { GetPackageFeeTool } from './get-package-fee.tool';
+import { GetMyAccountTool } from './get-my-account.tool';
 import { AssistantTool, ToolContext, ToolResult } from './tool.types';
+import { redactSensitive } from '../utils/redact';
 
 // Mã trạng thái HTTP của service được coi là "không tìm thấy hoặc không có quyền" khi tool bị từ chối
 const DENIED_STATUSES = [400, 403, 404];
@@ -19,8 +25,22 @@ export class ToolRegistry {
     getMyPackages: GetMyPackagesTool,
     getPackageDetail: GetPackageDetailTool,
     createIssue: CreateIssueTool,
+    getMyIssues: GetMyIssuesTool,
+    getIssueDetail: GetIssueDetailTool,
+    getStoragePricing: GetStoragePricingTool,
+    getPackageFee: GetPackageFeeTool,
+    getMyAccount: GetMyAccountTool,
   ) {
-    const all: AssistantTool[] = [getMyPackages, getPackageDetail, createIssue];
+    const all: AssistantTool[] = [
+      getMyPackages,
+      getPackageDetail,
+      createIssue,
+      getMyIssues,
+      getIssueDetail,
+      getStoragePricing,
+      getPackageFee,
+      getMyAccount,
+    ];
     this.tools = new Map(all.map((tool) => [tool.name, tool]));
   }
 
@@ -61,7 +81,10 @@ export class ToolRegistry {
       if (error instanceof HttpException && DENIED_STATUSES.includes(error.getStatus())) {
         return { output: { error: 'not_found_or_not_allowed' } };
       }
-      this.logger.error(`Tool ${call.name} thất bại`, error instanceof Error ? error.stack : error);
+      this.logger.error(
+        `Tool ${call.name} thất bại`,
+        redactSensitive(error instanceof Error ? (error.stack ?? error.message) : String(error)),
+      );
       return { output: { error: 'tool_failed' } };
     }
   }

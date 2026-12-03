@@ -1,5 +1,8 @@
 // Thay service thật bằng lớp rỗng để Jest không phải nạp chuỗi phụ thuộc ESM (firebase-admin, schedule), hành vi đã giả lập bằng jest.fn
 jest.mock('../../packages/packages.service', () => ({ PackagesService: class {} }));
+jest.mock('../../issues/issues.service', () => ({ IssuesService: class {} }));
+jest.mock('../../payments/payments.service', () => ({ PaymentsService: class {} }));
+jest.mock('../../users/users.service', () => ({ UsersService: class {} }));
 
 import { ForbiddenException } from '@nestjs/common';
 import { PackagesService } from '../../packages/packages.service';
@@ -7,6 +10,14 @@ import { PendingActionsService } from '../actions/pending-actions.service';
 import { CreateIssueTool } from './create-issue.tool';
 import { GetMyPackagesTool } from './get-my-packages.tool';
 import { GetPackageDetailTool } from './get-package-detail.tool';
+import { GetMyIssuesTool } from './get-my-issues.tool';
+import { GetIssueDetailTool } from './get-issue-detail.tool';
+import { GetStoragePricingTool } from './get-storage-pricing.tool';
+import { GetPackageFeeTool } from './get-package-fee.tool';
+import { GetMyAccountTool } from './get-my-account.tool';
+import { IssuesService } from '../../issues/issues.service';
+import { PaymentsService } from '../../payments/payments.service';
+import { UsersService } from '../../users/users.service';
 import { ToolRegistry } from './tool-registry';
 import { Role } from '../../auth/enums/role.enum';
 import { AuthenticatedUser } from '../../auth/interfaces/auth.interface';
@@ -32,6 +43,28 @@ const SENSITIVE_PACKAGE = {
   expiredAt: new Date('2026-11-27T08:00:00Z'),
 };
 
+// Phiếu giả có cả thông tin người báo và tên nhân viên xử lý để kiểm tra chúng không lọt ra ngoài
+const ISSUE = {
+  _id: 'i1',
+  ticketCode: 'TK-0001',
+  title: 'Ngăn 4 không mở',
+  description: 'Nhập đúng mã nhưng cửa không bật',
+  category: 'LOCKER',
+  status: 'IN_PROGRESS',
+  lockerId: { code: 'LK-S101', name: 'Tủ sảnh' },
+  reporter: { name: 'Nguyễn Văn A', phone: '0922222222' },
+  assignee: { name: 'Staff Hidden' },
+  createdAt: new Date('2026-11-25T08:00:00Z'),
+  timeline: [
+    {
+      at: new Date('2026-11-25T09:00:00Z'),
+      actorName: 'Staff Hidden',
+      note: 'Đã tiếp nhận',
+      toStatus: 'IN_PROGRESS',
+    },
+  ],
+};
+
 // Dựng registry thật với các service giả
 function buildRegistry() {
   const getMyPackages = jest.fn().mockResolvedValue({
@@ -46,12 +79,75 @@ function buildRegistry() {
   const createIssueAction = jest.fn().mockResolvedValue('action-1');
   const actions = { createIssueAction } as unknown as PendingActionsService;
 
+  const findMine = jest.fn().mockResolvedValue({
+    total: 1,
+    data: [ISSUE],
+  });
+  const findMineOne = jest.fn().mockResolvedValue(ISSUE);
+  const issues = { findMine, findMineOne } as unknown as IssuesService;
+
+  const getResidentPricing = jest.fn().mockResolvedValue({
+    buildingName: 'Tòa A',
+    policy: { monthlySubscriptionFee: 30000, maxOverdueFeeCap: 25000, perUseFee: 0 },
+    tiers: [{ tier: 'FREE', fromHours: 0, toHours: 12, subscriberFee: 0, retailFee: 0 }],
+  });
+  const checkFeeForUser = jest.fn().mockResolvedValue({
+    isOverdue: true,
+    feeDue: 10000,
+    baseFee: 0,
+    overdueFee: 10000,
+    totalFeePaid: 0,
+    hoursElapsed: 14,
+    freeUntilHours: 12,
+    currentTier: 'TIER_1',
+    isPendingRetrieval: false,
+    canExtend: true,
+    buildingName: 'Tòa A',
+    policy: { monthlySubscriptionFee: 30000 },
+  });
+  const payments = { getResidentPricing, checkFeeForUser } as unknown as PaymentsService;
+
+  const getProfile = jest.fn().mockResolvedValue({
+    name: 'Nguyễn Văn A',
+    phone: '0911111111',
+    email: 'secret@mail.com',
+    buildingName: 'Tòa A',
+    apartment: 'A-1203',
+    assignedLocker: {
+      id: 'l1',
+      name: 'Tủ sảnh',
+      code: 'LK-S101',
+      status: 'ACTIVE',
+      locationDescription: 'Tầng 1',
+    },
+    subscriptionStatus: 'ACTIVE',
+    subscriptionExpiresAt: new Date(Date.now() + 86_400_000),
+    buildingHotline: '1900',
+    buildingEmail: 'bql@a.vn',
+  });
+  const users = { getProfile } as unknown as UsersService;
+
   const registry = new ToolRegistry(
     new GetMyPackagesTool(packages),
     new GetPackageDetailTool(packages),
     new CreateIssueTool(actions),
+    new GetMyIssuesTool(issues),
+    new GetIssueDetailTool(issues),
+    new GetStoragePricingTool(payments),
+    new GetPackageFeeTool(payments),
+    new GetMyAccountTool(users),
   );
-  return { registry, getMyPackages, getPackageById, createIssueAction };
+  return {
+    registry,
+    getMyPackages,
+    getPackageById,
+    createIssueAction,
+    findMine,
+    findMineOne,
+    getResidentPricing,
+    checkFeeForUser,
+    getProfile,
+  };
 }
 
 describe('ToolRegistry', () => {
@@ -199,7 +295,7 @@ describe('ToolRegistry', () => {
   });
 
   // Schema gửi cho model phải là object thuần, không mang khóa $schema
-  it('sinh JSON Schema cho cả ba tool', () => {
+  it('sinh JSON Schema cho mọi tool', () => {
     const { registry } = buildRegistry();
 
     const definitions = registry.definitions();
@@ -208,10 +304,79 @@ describe('ToolRegistry', () => {
       'getMyPackages',
       'getPackageDetail',
       'createIssue',
+      'getMyIssues',
+      'getIssueDetail',
+      'getStoragePricing',
+      'getPackageFee',
+      'getMyAccount',
     ]);
     for (const tool of definitions) {
       expect(tool.parameters).toMatchObject({ type: 'object' });
       expect(tool.parameters).not.toHaveProperty('$schema');
+    }
+  });
+
+  // Tool phiếu sự cố luôn lấy người dùng từ JWT và không để lộ người báo hay tên nhân viên xử lý
+  it('tool phiếu sự cố không lộ thông tin người báo và nhân viên', async () => {
+    const { registry, findMine, findMineOne } = buildRegistry();
+
+    const list = await registry.execute(
+      { id: 'c1', name: 'getMyIssues', arguments: '{"userId":"victim-9","limit":3}' },
+      CONTEXT,
+    );
+    const detail = await registry.execute(
+      { id: 'c2', name: 'getIssueDetail', arguments: '{"issueId":"507f1f77bcf86cd799439011"}' },
+      CONTEXT,
+    );
+
+    expect(findMine).toHaveBeenCalledWith(USER, expect.objectContaining({ limit: 3 }));
+    expect(findMineOne).toHaveBeenCalledWith('507f1f77bcf86cd799439011', USER);
+    const everything = JSON.stringify([list, detail]);
+    expect(everything).toContain('TK-0001');
+    expect(everything).toContain('Đã tiếp nhận');
+    for (const secret of ['victim-9', '0922222222', 'Staff Hidden']) {
+      expect(everything).not.toContain(secret);
+    }
+  });
+
+  // Tool phí chỉ trả các con số cần thiết và truyền đúng user từ JWT cho service kiểm tra chủ kiện
+  it('tool phí trả số liệu rút gọn theo user trong JWT', async () => {
+    const { registry, getResidentPricing, checkFeeForUser } = buildRegistry();
+
+    const pricing = await registry.execute(
+      { id: 'c1', name: 'getStoragePricing', arguments: '{}' },
+      { user: { ...USER, buildingId: 'b1' } },
+    );
+    const fee = await registry.execute(
+      { id: 'c2', name: 'getPackageFee', arguments: '{"packageId":"507f1f77bcf86cd799439011"}' },
+      CONTEXT,
+    );
+
+    expect(getResidentPricing).toHaveBeenCalledWith('b1');
+    expect(checkFeeForUser).toHaveBeenCalledWith('507f1f77bcf86cd799439011', USER);
+    expect(pricing.output).toMatchObject({ buildingName: 'Tòa A', monthlySubscriptionFee: 30000 });
+    expect(fee.output).toMatchObject({ feeDue: 10000, currentTier: 'TIER_1' });
+    expect(JSON.stringify(fee.output)).not.toContain('policy');
+  });
+
+  // Tool tài khoản chỉ đưa thông tin tòa nhà, tủ, gói tháng và liên hệ, không đưa tên, số điện thoại hay email cá nhân
+  it('tool tài khoản không lộ thông tin cá nhân', async () => {
+    const { registry, getProfile } = buildRegistry();
+
+    const result = await registry.execute(
+      { id: 'c1', name: 'getMyAccount', arguments: '{}' },
+      CONTEXT,
+    );
+
+    expect(getProfile).toHaveBeenCalledWith('user-1');
+    expect(result.output).toMatchObject({
+      apartment: 'A-1203',
+      subscriptionActive: true,
+      buildingHotline: '1900',
+    });
+    const text = JSON.stringify(result.output);
+    for (const secret of ['Nguyễn Văn A', '0911111111', 'secret@mail.com']) {
+      expect(text).not.toContain(secret);
     }
   });
 });

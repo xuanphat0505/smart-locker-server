@@ -40,6 +40,11 @@ export class AssistantConversation extends Document {
   // Gia hạn mỗi khi có tin nhắn mới, hội thoại bỏ dở quá lâu sẽ bị MongoDB tự xóa
   @Prop({ type: Date })
   expireAt?: Date;
+
+  // Do timestamps của Mongoose tự quản, khai báo kiểu để đọc được trong code
+  createdAt: Date;
+
+  updatedAt: Date;
 }
 
 export const AssistantConversationSchema = SchemaFactory.createForClass(AssistantConversation);

@@ -35,3 +35,42 @@ describe('PendingActionsService.claim', () => {
     await expect(service.claim('not-an-id', USER_ID)).rejects.toBeInstanceOf(NotFoundException);
   });
 });
+
+describe('PendingActionsService.createIssueAction', () => {
+  const payload = { title: 't', description: 'd', category: 'LOCKER' } as never;
+
+  // Dựng service với model giả có đếm, xóa và tạo để kiểm tra việc giới hạn số hành động chờ
+  function build(pendingCount: number) {
+    const countDocuments = jest.fn().mockResolvedValue(pendingCount);
+    const findOneAndDelete = jest.fn().mockResolvedValue(null);
+    const create = jest.fn().mockResolvedValue({ _id: new Types.ObjectId() });
+    const model = { countDocuments, findOneAndDelete, create } as unknown as Model<PendingAction>;
+    return { service: new PendingActionsService(model), findOneAndDelete, create };
+  }
+
+  // Còn chỗ thì không xóa hành động nào
+  it('không xóa hành động cũ khi chưa đạt trần', async () => {
+    const { service, findOneAndDelete, create } = build(2);
+
+    await service.createIssueAction(USER_ID, payload);
+
+    expect(findOneAndDelete).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  // Đủ trần thì bỏ hành động cũ nhất của chính user rồi mới tạo hành động mới
+  it('xóa hành động cũ nhất của user khi đã đạt trần', async () => {
+    const { service, findOneAndDelete, create } = build(3);
+
+    await service.createIssueAction(USER_ID, payload);
+
+    const [filter, options] = findOneAndDelete.mock.calls[0] as [
+      Record<string, unknown>,
+      { sort: { createdAt: number } },
+    ];
+    expect(String(filter.userId)).toBe(USER_ID);
+    expect(filter.status).toBe('PENDING');
+    expect(options.sort.createdAt).toBe(1);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+});

@@ -7,6 +7,7 @@ import {
   IsEnum,
   Length,
   Matches,
+  MaxLength,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BoxSize } from '../../lockers/enums/locker.enums';
@@ -58,6 +59,7 @@ export class DropOffPackageDto {
   })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(50, { message: 'Tên hãng vận chuyển tối đa 50 ký tự' })
   carrierName: string;
 
   @ApiProperty({
@@ -122,8 +124,7 @@ export class PickupOtpDto {
 
   @ApiPropertyOptional({
     example: 'A8F3B9',
-    description:
-      'Mã token xác thực cự ly gần quét từ mã QR động trên màn hình LCD của trạm tủ',
+    description: 'Mã token xác thực cự ly gần quét từ mã QR động trên màn hình LCD của trạm tủ',
   })
   @IsString()
   @IsOptional()
@@ -154,8 +155,7 @@ export class PickupQrDto {
 export class SendShipperOtpDto {
   @ApiProperty({
     example: '0987654321',
-    description:
-      'Số điện thoại của tài xế cần xác thực (10 chữ số chuẩn Việt Nam)',
+    description: 'Số điện thoại của tài xế cần xác thực (10 chữ số chuẩn Việt Nam)',
   })
   @IsString()
   @IsNotEmpty()
@@ -201,8 +201,7 @@ export class VerifyShipperOtpDto {
 export class VerifyFirebaseTokenDto {
   @ApiProperty({
     example: 'eyJhbGciOiJSUzI1NiIsImtpZCI6Ij...',
-    description:
-      'Mã ID Token do Firebase cấp sau khi tài xế nhập mã OTP qua SMS thành công',
+    description: 'Mã ID Token do Firebase cấp sau khi tài xế nhập mã OTP qua SMS thành công',
   })
   @IsString()
   @IsNotEmpty({ message: 'Firebase idToken không được để trống' })
@@ -229,8 +228,7 @@ export class PickupFaceDto {
   lockerCode: string;
 
   @ApiPropertyOptional({
-    description:
-      'Chuỗi Base64 của ảnh chụp từ camera (tùy chọn nếu gửi qua multipart file)',
+    description: 'Chuỗi Base64 của ảnh chụp từ camera (tùy chọn nếu gửi qua multipart file)',
     example: 'data:image/jpeg;base64,/9j/4AAQSkZJRg...',
   })
   @IsOptional()

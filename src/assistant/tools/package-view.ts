@@ -1,3 +1,5 @@
+import { clipText } from '../utils/clip-text';
+
 // Các trường kiện hàng được phép đưa cho model, không có pinCode, qrCodeToken, số điện thoại hay tên người giao
 export interface PackageViewSource {
   id: string;
@@ -23,12 +25,12 @@ export function toModelPackage(source: PackageViewSource) {
   return {
     id: source.id,
     status: source.status,
-    lockerName: source.lockerName,
-    lockerCode: source.lockerCode,
-    locationDescription: source.locationDescription,
+    lockerName: clipText(source.lockerName),
+    lockerCode: clipText(source.lockerCode),
+    locationDescription: clipText(source.locationDescription),
     boxNumber: source.boxNumber,
     boxSize: source.boxSize,
-    carrierName: source.carrierName,
+    carrierName: clipText(source.carrierName),
     droppedOffAt: toIso(source.droppedOffAt),
     expiredAt: toIso(source.expiredAt),
     pickedUpAt: toIso(source.pickedUpAt),

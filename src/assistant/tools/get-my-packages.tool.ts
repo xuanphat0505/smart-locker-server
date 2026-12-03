@@ -36,7 +36,7 @@ export class GetMyPackagesTool implements AssistantTool<typeof argsSchema> {
 
   constructor(private readonly packagesService: PackagesService) {}
 
-  // Lấy kiện theo userId trong JWT, lọc trường an toàn cho model và gửi thẻ kiện hàng cho giao diện
+  // Lấy kiện theo userId trong JWT, lọc trường an toàn cho model để trợ lý diễn đạt lại bằng chữ
   async execute(args: z.infer<typeof argsSchema>, context: ToolContext): Promise<ToolResult> {
     const result = await this.packagesService.getMyPackages(context.user.userId, {
       page: 1,
@@ -65,21 +65,6 @@ export class GetMyPackagesTool implements AssistantTool<typeof argsSchema> {
       }),
     );
 
-    return {
-      output: { counts: result.counts, parcels: modelPackages },
-      display: modelPackages.length
-        ? {
-            type: 'parcels',
-            parcels: modelPackages.map((pkg) => ({
-              id: pkg.id,
-              lockerCode: pkg.lockerCode ?? '',
-              boxNumber: pkg.boxNumber,
-              carrierName: pkg.carrierName ?? '',
-              status: pkg.status,
-              expiredAt: pkg.expiredAt,
-            })),
-          }
-        : undefined,
-    };
+    return { output: { counts: result.counts, parcels: modelPackages } };
   }
 }

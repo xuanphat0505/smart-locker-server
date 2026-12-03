@@ -149,13 +149,14 @@ export class AssistantService {
         turn.conversationId,
         turn.user.userId,
         'assistant',
-        state.reply,
+        // Câu trả lời cũng được che OTP, số điện thoại, email phòng khi model nhắc lại trước khi lưu 30 ngày
+        redactSensitive(state.reply),
         state.usage,
       );
     } catch (error) {
       this.logger.error(
         'Không lưu được câu trả lời của trợ lý',
-        error instanceof Error ? error.stack : error,
+        redactSensitive(error instanceof Error ? (error.stack ?? error.message) : String(error)),
       );
     }
   }

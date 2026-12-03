@@ -4,7 +4,7 @@ import type { LlmMessage, LlmProvider, LlmToolCall, LlmUsage } from '../llm/llm-
 import { ToolRegistry } from '../tools/tool-registry';
 import type { ToolContext } from '../tools/tool.types';
 import type { ChatEventSink } from '../types/chat-event';
-import { ASSISTANT_MAX_AGENT_STEPS } from '../assistant.constants';
+import { ASSISTANT_MAX_AGENT_STEPS, ASSISTANT_TOOL_OUTPUT_MAX_CHARS } from '../assistant.constants';
 
 // Lỗi khi model gọi tool quá số vòng cho phép trong một lượt chat
 export class AgentLimitError extends Error {
@@ -98,6 +98,14 @@ export class AgentLoop {
     if (result.display) params.sink.send(result.display);
     params.sink.send({ type: 'tool', name: call.name, status: 'done' });
 
-    return { role: 'tool', toolCallId: call.id, content: JSON.stringify(result.output) };
+    return { role: 'tool', toolCallId: call.id, content: this.serializeOutput(result.output) };
+  }
+
+  // Bọc kết quả tool trong khóa untrusted_data để model coi đó là dữ liệu chứ không phải lệnh, kết quả quá lớn bị thay bằng lỗi
+  private serializeOutput(output: unknown): string {
+    const text = JSON.stringify({ untrusted_data: output });
+    return text.length > ASSISTANT_TOOL_OUTPUT_MAX_CHARS
+      ? JSON.stringify({ untrusted_data: { error: 'result_too_large' } })
+      : text;
   }
 }

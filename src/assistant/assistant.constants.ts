@@ -19,6 +19,15 @@ export const ASSISTANT_MAX_AGENT_STEPS = 5;
 // Số kiện hàng tối đa mà tool được phép trả về cho model
 export const ASSISTANT_MAX_PARCELS = 10;
 
+// Số phần tử tối đa mà một tool dạng danh sách (phiếu sự cố...) được trả về cho model
+export const ASSISTANT_MAX_LIST_ITEMS = 10;
+
+// Độ dài tối đa của một trường chữ do người khác nhập (tên hãng, ghi chú xử lý...) khi đưa cho model
+export const ASSISTANT_TOOL_TEXT_MAX_LENGTH = 300;
+
+// Kích thước tối đa (ký tự) của kết quả một tool khi đưa lại cho model, vượt thì thay bằng thông báo lỗi
+export const ASSISTANT_TOOL_OUTPUT_MAX_CHARS = 16000;
+
 // Thời gian một hành động chờ xác nhận còn hiệu lực
 export const ASSISTANT_ACTION_TTL_MS = 10 * 60 * 1000;
 
@@ -37,6 +46,12 @@ export const ASSISTANT_USAGE_UTC_OFFSET_MS = 7 * 60 * 60 * 1000;
 
 // Chặn gửi dồn dập: tối đa 10 lượt chat mỗi phút cho mỗi tài khoản
 export const ASSISTANT_CHAT_THROTTLE = { default: { ttl: 60_000, limit: 10 } };
+
+// Chặn bấm xác nhận dồn dập: tối đa 10 lượt mỗi phút cho mỗi tài khoản
+export const ASSISTANT_CONFIRM_THROTTLE = { default: { ttl: 60_000, limit: 10 } };
+
+// Số hành động chờ xác nhận còn hạn tối đa của mỗi người dùng, vượt thì hành động cũ nhất bị bỏ
+export const ASSISTANT_MAX_PENDING_ACTIONS = 3;
 
 // Thời gian chờ tối đa cho một lời gọi LLM, quá hạn thì báo lỗi thay vì treo luồng
 export const ASSISTANT_LLM_TIMEOUT_MS = 60_000;
