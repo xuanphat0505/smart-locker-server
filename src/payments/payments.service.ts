@@ -47,10 +47,12 @@ import {
   sumCredit,
 } from './utils/payment-receipt.util';
 import {
+  DEFAULT_PRICING_POLICY,
   buildPricingTiers,
   calculateStorageFee,
   mergePricingPolicy,
 } from './utils/storage-pricing.util';
+import { computeRenewedExpiry, isSubscriptionActive } from './utils/subscription.util';
 import { InvoicePackageInput, InvoicePaymentInput, buildInvoices } from './utils/invoice.util';
 import { MqttService } from '../mqtt/mqtt.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
@@ -180,10 +182,7 @@ export class PaymentsService {
     const building = pkg.buildingId as unknown as Building;
     const resident = pkg.residentId as unknown as User;
 
-    const hasActiveSubscription =
-      resident?.subscriptionStatus === 'ACTIVE' &&
-      resident?.subscriptionExpiresAt != null &&
-      new Date() <= new Date(resident.subscriptionExpiresAt);
+    const hasActiveSubscription = isSubscriptionActive(resident);
 
     return this.calculateFee(pkg, building, hasActiveSubscription);
   }
@@ -414,7 +413,9 @@ export class PaymentsService {
       throw new BadRequestException('Hệ thống chưa cấu hình tài khoản ngân hàng thụ hưởng');
     }
 
-    const subscriptionFee = building.pricingPolicy?.monthlySubscriptionFee ?? 30000;
+    const subscriptionFee =
+      building.pricingPolicy?.monthlySubscriptionFee ??
+      DEFAULT_PRICING_POLICY.monthlySubscriptionFee;
 
     // Tìm giao dịch đăng ký gói tháng chờ thanh toán gần nhất của cư dân
     const activePending = await this.paymentModel
@@ -573,12 +574,7 @@ export class PaymentsService {
         throw new NotFoundException('Không tìm thấy tài khoản cư dân của giao dịch');
       }
 
-      const now = Date.now();
-      const currentExpiry = user.subscriptionExpiresAt
-        ? new Date(user.subscriptionExpiresAt).getTime()
-        : 0;
-      const baseTime = currentExpiry > now ? currentExpiry : now;
-      const newExpiry = new Date(baseTime + 30 * 24 * 3600 * 1000);
+      const newExpiry = computeRenewedExpiry(user.subscriptionExpiresAt);
 
       user.subscriptionStatus = 'ACTIVE';
       user.subscriptionExpiresAt = newExpiry;
@@ -784,10 +780,7 @@ export class PaymentsService {
         .lean(),
     ]);
 
-    const hasActiveSubscription =
-      resident?.subscriptionStatus === 'ACTIVE' &&
-      resident?.subscriptionExpiresAt != null &&
-      new Date() <= new Date(resident.subscriptionExpiresAt);
+    const hasActiveSubscription = isSubscriptionActive(resident);
 
     const paidPackageIds = payments
       .map((p) => p.packageId)
@@ -1219,12 +1212,7 @@ export class PaymentsService {
     if (payment.paymentType === PaymentType.MONTHLY_SUBSCRIPTION) {
       const user = await this.userModel.findById(payment.userId);
       if (user) {
-        const now = Date.now();
-        const currentExpiry = user.subscriptionExpiresAt
-          ? new Date(user.subscriptionExpiresAt).getTime()
-          : 0;
-        const baseTime = currentExpiry > now ? currentExpiry : now;
-        const newExpiry = new Date(baseTime + 30 * 24 * 3600 * 1000);
+        const newExpiry = computeRenewedExpiry(user.subscriptionExpiresAt);
 
         user.subscriptionStatus = 'ACTIVE';
         user.subscriptionExpiresAt = newExpiry;
