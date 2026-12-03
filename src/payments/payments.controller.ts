@@ -12,6 +12,10 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
+import { PaymentFeeService } from './services/payment-fee.service';
+import { PaymentIntentService } from './services/payment-intent.service';
+import { PaymentSettlementService } from './services/payment-settlement.service';
+import { SepayWebhookService } from './services/sepay-webhook.service';
 import {
   CreatePaymentIntentDto,
   CreateSubscriptionIntentDto,
@@ -40,8 +44,14 @@ import {
 @ApiTags('Payments')
 @Controller('payments')
 export class PaymentsController {
-  // Khởi tạo PaymentsController với dịch vụ PaymentsService
-  constructor(private readonly paymentsService: PaymentsService) {}
+  // Khởi tạo PaymentsController với các dịch vụ tra cứu, tính phí, tạo phiên, chốt đơn và webhook thanh toán
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly paymentFeeService: PaymentFeeService,
+    private readonly paymentIntentService: PaymentIntentService,
+    private readonly paymentSettlementService: PaymentSettlementService,
+    private readonly sepayWebhookService: SepayWebhookService,
+  ) {}
 
   // Cư dân xem biểu phí lưu kho (mốc T1/T2/T3 và mức phí từng chặng) của tòa nhà mình
   @Get('pricing-policy')
@@ -50,7 +60,7 @@ export class PaymentsController {
   @ApiBearerAuth('JWT-auth')
   @ApiGetResidentPricingDoc()
   async getPricingPolicy(@Request() req: { user: AuthenticatedUser }) {
-    return this.paymentsService.getResidentPricing(req.user.buildingId);
+    return this.paymentFeeService.getResidentPricing(req.user.buildingId);
   }
 
   // Kiểm tra phí quá hạn và các mốc thời gian gia hạn của bưu kiện
@@ -62,7 +72,7 @@ export class PaymentsController {
     @Param('packageId') packageId: string,
     @Request() req: { user: AuthenticatedUser },
   ) {
-    return this.paymentsService.checkFeeForUser(packageId, req.user);
+    return this.paymentFeeService.checkFeeForUser(packageId, req.user);
   }
 
   // Khởi tạo phiên giao dịch thanh toán SePay nộp phí quá hạn hoặc gia hạn lưu kho
@@ -74,7 +84,7 @@ export class PaymentsController {
     @Body() dto: CreatePaymentIntentDto,
     @Request() req: { user: AuthenticatedUser },
   ) {
-    return this.paymentsService.createPaymentIntent(dto, req.user.userId);
+    return this.paymentIntentService.createPaymentIntent(dto, req.user.userId);
   }
 
   // Khởi tạo phiên giao dịch thanh toán SePay đăng ký hoặc gia hạn gói tháng VIP 30k
@@ -86,7 +96,7 @@ export class PaymentsController {
     @Body() dto: CreateSubscriptionIntentDto,
     @Request() req: { user: AuthenticatedUser },
   ) {
-    return this.paymentsService.createSubscriptionIntent(dto, req.user.userId);
+    return this.paymentIntentService.createSubscriptionIntent(dto, req.user.userId);
   }
 
   // Tiếp nhận thông báo webhook từ cổng thanh toán SePay để tự động gạch nợ và xử lý
@@ -97,7 +107,7 @@ export class PaymentsController {
     @Headers('authorization') authHeader?: string,
     @Headers('x-secret-key') xSecretKey?: string,
   ) {
-    return this.paymentsService.handleSepayWebhook(dto, authHeader, xSecretKey);
+    return this.sepayWebhookService.handleSepayWebhook(dto, authHeader, xSecretKey);
   }
 
   // Tra cứu nhanh trạng thái giao dịch thanh toán phục vụ Client Auto-Polling
@@ -120,7 +130,7 @@ export class PaymentsController {
     @Headers('x-api-key') apiKey?: string,
     @Headers('x-locker-code') lockerCode?: string,
   ) {
-    return this.paymentsService.completeKioskPickupForDevice(
+    return this.paymentSettlementService.completeKioskPickupForDevice(
       dto.orderCode,
       apiKey,
       lockerCode,

@@ -1,9 +1,10 @@
 import { Types } from 'mongoose';
-import { PaymentsService } from './payments.service';
-import { generateSepayTransferContent } from './utils/payment-gateway.util';
-import { PaymentStatus, PaymentType } from './enums/payment.enums';
+import { SepayWebhookService } from './sepay-webhook.service';
+import { PaymentSettlementService } from './payment-settlement.service';
+import { generateSepayTransferContent } from '../utils/payment-gateway.util';
+import { PaymentStatus, PaymentType } from '../enums/payment.enums';
 
-describe('PaymentsService.handleSepayWebhook (chuyển thiếu tiền)', () => {
+describe('SepayWebhookService.handleSepayWebhook (chuyển thiếu tiền)', () => {
   const orderCode = 8491823912;
   const userId = new Types.ObjectId();
   const buildingId = new Types.ObjectId();
@@ -43,10 +44,9 @@ describe('PaymentsService.handleSepayWebhook (chuyển thiếu tiền)', () => {
       createNotification: jest.fn().mockResolvedValue({}),
     };
 
-    const service = new PaymentsService(
+    const settlement = new PaymentSettlementService(
       paymentModel as never,
       packageModel as never,
-      {} as never,
       {} as never,
       {} as never,
       userModel as never,
@@ -55,6 +55,7 @@ describe('PaymentsService.handleSepayWebhook (chuyển thiếu tiền)', () => {
       notifications as never,
       { issueForPayment: jest.fn().mockResolvedValue(undefined) } as never,
     );
+    const service = new SepayWebhookService(paymentModel as never, settlement);
     return { service, paymentModel, activityLogs, notifications };
   };
 

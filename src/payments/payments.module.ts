@@ -12,6 +12,10 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { EInvoiceModule } from '../einvoice/einvoice.module';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
+import { PaymentFeeService } from './services/payment-fee.service';
+import { PaymentIntentService } from './services/payment-intent.service';
+import { PaymentSettlementService } from './services/payment-settlement.service';
+import { SepayWebhookService } from './services/sepay-webhook.service';
 
 @Module({
   imports: [
@@ -29,7 +33,13 @@ import { PaymentsService } from './payments.service';
     EInvoiceModule,
   ],
   controllers: [PaymentsController],
-  providers: [PaymentsService],
-  exports: [PaymentsService, MongooseModule],
+  providers: [
+    PaymentsService,
+    PaymentFeeService,
+    PaymentIntentService,
+    PaymentSettlementService,
+    SepayWebhookService,
+  ],
+  exports: [PaymentFeeService, PaymentIntentService, MongooseModule],
 })
 export class PaymentsModule {}
