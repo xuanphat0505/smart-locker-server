@@ -131,41 +131,30 @@ export class SepayWebhookService {
     const receivedNow = Number.isFinite(transferAmount) ? Math.max(0, transferAmount) : 0;
 
     // Bước 1: ghi nhận khoản tiền vào đơn, bỏ qua nếu mã giao dịch này đã được tính trước đó
-    const recorded = await this.paymentModel.findOneAndUpdate(
-      {
-        orderCode,
-        status: PaymentStatus.PENDING,
-        'receipts.transactionId': { $ne: transactionId },
-      },
-      {
-        $push: {
-          receipts: { transactionId, amount: receivedNow, receivedAt: new Date() },
-        },
-        $inc: { receivedAmount: receivedNow },
-        $set: { rawTransactionData: dto },
-      },
-      { new: true },
-    );
+    let recorded = await this.recordReceipt(orderCode, transactionId, receivedNow, dto);
 
     if (!recorded) {
-      const alreadyHandled = await this.paymentModel.exists({
-        orderCode,
-        $or: [{ status: PaymentStatus.PAID }, { 'receipts.transactionId': transactionId }],
-      });
-
-      if (alreadyHandled) {
-        this.logger.log(
-          `[SEPAY_WEBHOOK] Giao dịch #${orderCode} đã được ghi nhận trước đó (Idempotent)`,
-        );
-        return {
-          success: true,
-          message: 'Giao dịch đã được ghi nhận thành công trước đó',
-          alreadyProcessed: true,
-        };
+      if (await this.isAlreadyHandled(orderCode, transactionId)) {
+        return this.alreadyProcessedResult(orderCode);
       }
 
+      // Đơn trong nội dung chuyển khoản đã bị hủy do đổi biểu phí: ghi tiền vào đơn chờ thay thế
+      const replacementOrderCode = await this.findReplacementOrderCode(orderCode);
+      if (replacementOrderCode) {
+        this.logger.warn(
+          `[SEPAY_WEBHOOK] Đơn #${orderCode} đã bị hủy, chuyển khoản này được ghi vào đơn thay thế #${replacementOrderCode}`,
+        );
+        orderCode = replacementOrderCode;
+        recorded = await this.recordReceipt(orderCode, transactionId, receivedNow, dto);
+        if (!recorded && (await this.isAlreadyHandled(orderCode, transactionId))) {
+          return this.alreadyProcessedResult(orderCode);
+        }
+      }
+    }
+
+    if (!recorded) {
       this.logger.warn(
-        `[SEPAY_WEBHOOK] Không tìm thấy phiên thanh toán PENDING cho mã đơn #${orderCode}`,
+        `[SEPAY_WEBHOOK] Không tìm thấy phiên thanh toán PENDING cho mã đơn #${orderCode}, khoản ${receivedNow} VNĐ (mã giao dịch ${transactionId}) cần Ban Quản Lý đối soát`,
       );
       return {
         success: false,
@@ -211,18 +200,75 @@ export class SepayWebhookService {
     );
 
     if (!payment) {
-      this.logger.log(
-        `[SEPAY_WEBHOOK] Giao dịch #${orderCode} đã được xử lý bởi một webhook khác (Idempotent)`,
-      );
-      return {
-        success: true,
-        message: 'Giao dịch đã được ghi nhận thành công trước đó',
-        alreadyProcessed: true,
-      };
+      return this.alreadyProcessedResult(orderCode);
     }
 
     await this.paymentSettlementService.logPaymentReceived(payment, receivedNow, 'PAID');
 
     return this.paymentSettlementService.completePaidPayment(payment, orderCode);
+  }
+
+  // Cộng khoản tiền vào đơn còn chờ thanh toán, trả null nếu đơn không còn PENDING hoặc mã giao dịch đã được tính
+  private recordReceipt(
+    orderCode: number,
+    transactionId: string,
+    receivedNow: number,
+    dto: SepayWebhookDto,
+  ): Promise<PaymentDocument | null> {
+    return this.paymentModel.findOneAndUpdate(
+      {
+        orderCode,
+        status: PaymentStatus.PENDING,
+        'receipts.transactionId': { $ne: transactionId },
+      },
+      {
+        $push: {
+          receipts: { transactionId, amount: receivedNow, receivedAt: new Date() },
+        },
+        $inc: { receivedAmount: receivedNow },
+        $set: { rawTransactionData: dto },
+      },
+      { new: true },
+    );
+  }
+
+  // Giao dịch được coi là đã xử lý khi đơn đã PAID hoặc mã giao dịch đã có trong danh sách khoản đã nhận
+  private async isAlreadyHandled(orderCode: number, transactionId: string): Promise<boolean> {
+    const found = await this.paymentModel.exists({
+      orderCode,
+      $or: [{ status: PaymentStatus.PAID }, { 'receipts.transactionId': transactionId }],
+    });
+    return Boolean(found);
+  }
+
+  // Tìm đơn PENDING mới nhất thay cho đơn đã hủy, cùng kiện hàng với phí lưu kho hoặc cùng cư dân và loại thanh toán với gói tháng
+  private async findReplacementOrderCode(orderCode: number): Promise<number | null> {
+    const cancelled = await this.paymentModel
+      .findOne({ orderCode, status: PaymentStatus.CANCELLED })
+      .select('packageId userId paymentType')
+      .lean();
+    if (!cancelled) return null;
+
+    const sameOwner = cancelled.packageId
+      ? { packageId: cancelled.packageId }
+      : { userId: cancelled.userId, paymentType: cancelled.paymentType };
+    const replacement = await this.paymentModel
+      .findOne({ ...sameOwner, status: PaymentStatus.PENDING })
+      .sort({ createdAt: -1 })
+      .select('orderCode')
+      .lean();
+    return replacement?.orderCode ?? null;
+  }
+
+  // Phản hồi cho webhook gửi lại một giao dịch đã được ghi nhận trước đó
+  private alreadyProcessedResult(orderCode: number) {
+    this.logger.log(
+      `[SEPAY_WEBHOOK] Giao dịch #${orderCode} đã được ghi nhận trước đó (Idempotent)`,
+    );
+    return {
+      success: true,
+      message: 'Giao dịch đã được ghi nhận thành công trước đó',
+      alreadyProcessed: true,
+    };
   }
 }

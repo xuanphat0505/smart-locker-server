@@ -23,11 +23,23 @@ describe('SepayWebhookService.handleSepayWebhook (chuyển thiếu tiền)', () 
     ...over,
   });
 
+  // Giả lập chuỗi truy vấn findOne().select().sort().lean() trả về giá trị cho trước
+  const queryChain = (value: unknown) => {
+    const chain = {
+      select: () => chain,
+      sort: () => chain,
+      lean: () => Promise.resolve(value),
+    };
+    return chain;
+  };
+
   const make = (recorded: ReturnType<typeof makePayment> | null) => {
     const paymentModel = {
       findOneAndUpdate: jest.fn().mockResolvedValueOnce(recorded),
       exists: jest.fn().mockResolvedValue(null),
+      findOne: jest.fn().mockImplementation(() => queryChain(null)),
     };
+    const eInvoice = { issueForPayment: jest.fn().mockResolvedValue(undefined) };
     const packageModel = {
       findById: jest.fn().mockResolvedValue(null),
       updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }),
@@ -53,10 +65,10 @@ describe('SepayWebhookService.handleSepayWebhook (chuyển thiếu tiền)', () 
       {} as never,
       activityLogs as never,
       notifications as never,
-      { issueForPayment: jest.fn().mockResolvedValue(undefined) } as never,
+      eInvoice as never,
     );
     const service = new SepayWebhookService(paymentModel as never, settlement);
-    return { service, paymentModel, activityLogs, notifications };
+    return { service, paymentModel, activityLogs, notifications, eInvoice };
   };
 
   const ACCOUNT_NUMBER = '96247DGC3L';
@@ -193,5 +205,44 @@ describe('SepayWebhookService.handleSepayWebhook (chuyển thiếu tiền)', () 
     const result = await service.handleSepayWebhook(webhook(1000) as never);
 
     expect(result).toMatchObject({ success: false });
+  });
+
+  it('chuyển thiếu không phát hành hóa đơn, chỉ phát hành một lần khi đã đủ tiền', async () => {
+    const partial = make(makePayment({ receivedAmount: 5000 }));
+    await partial.service.handleSepayWebhook(webhook(5000, 11) as never);
+    expect(partial.eInvoice.issueForPayment).not.toHaveBeenCalled();
+
+    const recorded = makePayment({ receivedAmount: 15000 });
+    const full = make(recorded);
+    full.paymentModel.findOneAndUpdate.mockResolvedValueOnce({
+      ...recorded,
+      status: PaymentStatus.PAID,
+    });
+    await full.service.handleSepayWebhook(webhook(5000, 13) as never);
+    expect(full.eInvoice.issueForPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it('chuyển khoản theo mã đơn đã hủy được ghi vào đơn PENDING thay thế', async () => {
+    const replacementCode = 8491823999;
+    const { service, paymentModel } = make(null);
+    paymentModel.findOne
+      .mockImplementationOnce(() =>
+        queryChain({ packageId: new Types.ObjectId(), status: PaymentStatus.CANCELLED }),
+      )
+      .mockImplementationOnce(() => queryChain({ orderCode: replacementCode }));
+    paymentModel.findOneAndUpdate.mockResolvedValueOnce(
+      makePayment({ orderCode: replacementCode, receivedAmount: 1000 }),
+    );
+
+    const result = await service.handleSepayWebhook(webhook(1000, 21) as never);
+
+    expect(result).toMatchObject({ success: true, partial: true, orderCode: replacementCode });
+    const [redirectFilter] = paymentModel.findOneAndUpdate.mock.calls[1] as [
+      Record<string, unknown>,
+    ];
+    expect(redirectFilter).toMatchObject({
+      orderCode: replacementCode,
+      status: PaymentStatus.PENDING,
+    });
   });
 });

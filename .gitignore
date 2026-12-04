@@ -65,3 +65,7 @@ scripts/
 
 # config
 *-firebase-adminsdk*.json
+
+# SKILLS
+.agents
+graphify-out/

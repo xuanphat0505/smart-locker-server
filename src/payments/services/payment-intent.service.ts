@@ -89,24 +89,49 @@ export class PaymentIntentService {
     return { bankName, qrCodeUrl, paymentUrl, qrPayload };
   }
 
-  // Hủy các đơn chờ thanh toán sắp bị thay thế và gom phần tiền đã nhận của chúng để chuyển sang đơn mới
+  // Hủy từng đơn chờ cũ bằng cập nhật có điều kiện để lấy đúng số tiền tại thời điểm hủy, webhook đến sau đó sẽ được chuyển sang đơn mới
   private async cancelPendingAndCollectCredit(
     filter: QueryFilter<PaymentDocument>,
+    excludeId: Types.ObjectId,
   ): Promise<{ receivedAmount: number; receipts: PaymentReceipt[] }> {
-    const pendingFilter: QueryFilter<PaymentDocument> = {
-      ...filter,
-      status: PaymentStatus.PENDING,
-    };
     const pendings = await this.paymentModel
-      .find(pendingFilter)
-      .select('receivedAmount receipts')
+      .find({ ...filter, status: PaymentStatus.PENDING, _id: { $ne: excludeId } })
+      .select('_id')
       .lean();
 
-    await this.paymentModel.updateMany(pendingFilter, {
-      status: PaymentStatus.CANCELLED,
-    });
+    const cancelled: Array<{ receivedAmount?: number; receipts?: PaymentReceipt[] }> = [];
+    for (const { _id } of pendings) {
+      const doc = await this.paymentModel
+        .findOneAndUpdate(
+          { _id, status: PaymentStatus.PENDING },
+          { $set: { status: PaymentStatus.CANCELLED } },
+          { new: true },
+        )
+        .select('receivedAmount receipts')
+        .lean();
+      if (doc) cancelled.push(doc);
+    }
 
-    return sumCredit(pendings);
+    return sumCredit(cancelled);
+  }
+
+  // Tạo đơn mới trước rồi mới hủy các đơn chờ cũ và cộng phần tiền đã nhận của chúng sang, để không có lúc nào thiếu đơn PENDING nhận tiền
+  private async carryOverPendingCredit(
+    filter: QueryFilter<PaymentDocument>,
+    payment: PaymentDocument,
+  ): Promise<PaymentDocument> {
+    const credit = await this.cancelPendingAndCollectCredit(filter, payment._id);
+    if (credit.receivedAmount <= 0 && credit.receipts.length === 0) return payment;
+
+    const updated = await this.paymentModel.findOneAndUpdate(
+      { _id: payment._id },
+      {
+        $inc: { receivedAmount: credit.receivedAmount },
+        $push: { receipts: { $each: credit.receipts } },
+      },
+      { new: true },
+    );
+    return updated ?? payment;
   }
 
   // Khởi tạo phiên giao dịch thanh toán VietQR và sinh chuỗi dữ liệu phục vụ hiển thị
@@ -195,11 +220,6 @@ export class PaymentIntentService {
       };
     }
 
-    // Hủy các đơn chờ cũ khi số tiền phí đã đổi do chuyển khung giờ và chuyển phần tiền đã nhận sang đơn mới
-    const credit = activePendingPayment
-      ? await this.cancelPendingAndCollectCredit({ packageId: pkg._id })
-      : emptyCredit();
-
     const orderCode = await this.generateUniqueOrderCode();
 
     const description = generateSepayTransferContent('LOCKER', orderCode);
@@ -211,7 +231,7 @@ export class PaymentIntentService {
       bankAccount,
     });
 
-    const payment = await this.paymentModel.create({
+    const created = await this.paymentModel.create({
       orderCode,
       packageId: pkg._id,
       userId: userId ? new Types.ObjectId(userId) : pkg.residentId,
@@ -236,9 +256,13 @@ export class PaymentIntentService {
       qrPayload,
       description,
       expiresAt,
-      receivedAmount: credit.receivedAmount,
-      receipts: credit.receipts,
+      ...emptyCredit(),
     });
+
+    // Số tiền phí đã đổi do chuyển khung giờ: hủy đơn chờ cũ và chuyển phần tiền đã nhận sang đơn mới
+    const payment = activePendingPayment
+      ? await this.carryOverPendingCredit({ packageId: pkg._id }, created)
+      : created;
     const alreadyPaid = await this.paymentSettlementService.settleIfFullyPaid(payment);
 
     const checkoutFormFields = initSepayOneTimePaymentFields({
@@ -340,14 +364,6 @@ export class PaymentIntentService {
       };
     }
 
-    // Hủy các đơn chờ cũ nếu biểu phí gói tháng đổi và chuyển phần tiền đã nhận sang đơn mới
-    const credit = activePending
-      ? await this.cancelPendingAndCollectCredit({
-          userId: user._id,
-          paymentType: PaymentType.MONTHLY_SUBSCRIPTION,
-        })
-      : emptyCredit();
-
     const orderCode = await this.generateUniqueOrderCode();
 
     const description = generateSepayTransferContent('SUB', orderCode);
@@ -359,7 +375,7 @@ export class PaymentIntentService {
       bankAccount,
     });
 
-    const payment = await this.paymentModel.create({
+    const created = await this.paymentModel.create({
       orderCode,
       userId: user._id,
       buildingId: building._id,
@@ -379,9 +395,16 @@ export class PaymentIntentService {
       qrPayload,
       description,
       expiresAt,
-      receivedAmount: credit.receivedAmount,
-      receipts: credit.receipts,
+      ...emptyCredit(),
     });
+
+    // Biểu phí gói tháng đã đổi: hủy đơn chờ cũ và chuyển phần tiền đã nhận sang đơn mới
+    const payment = activePending
+      ? await this.carryOverPendingCredit(
+          { userId: user._id, paymentType: PaymentType.MONTHLY_SUBSCRIPTION },
+          created,
+        )
+      : created;
     const alreadyPaid = await this.paymentSettlementService.settleIfFullyPaid(payment);
 
     const checkoutFormFields = initSepayOneTimePaymentFields({
