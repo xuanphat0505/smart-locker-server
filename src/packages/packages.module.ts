@@ -1,11 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
-import {
-  Package,
-  PackageSchema,
-  ShipperSession,
-  ShipperSessionSchema,
-} from './schemas';
+import { Package, PackageSchema, ShipperSession, ShipperSessionSchema } from './schemas';
 import { Locker, LockerSchema } from '../lockers/schemas/locker.schema';
 import { Box, BoxSchema } from '../lockers/schemas/box.schema';
 import { User, UserSchema } from '../users/schemas/user.schema';
@@ -23,6 +18,9 @@ import { PackagesController } from './packages.controller';
 import { PackagesService } from './packages.service';
 import { PackagesAdminService } from './packages-admin.service';
 import { DepositWatcherService } from './deposit-watcher.service';
+import { ShipperAuthService } from './services/shipper-auth.service';
+import { PackagePickupService } from './services/package-pickup.service';
+import { PackageExpiryScheduler } from './services/package-expiry.scheduler';
 
 @Module({
   imports: [
@@ -48,6 +46,9 @@ import { DepositWatcherService } from './deposit-watcher.service';
     PackagesService,
     PackagesAdminService,
     DepositWatcherService,
+    ShipperAuthService,
+    PackagePickupService,
+    PackageExpiryScheduler,
     PickupAuthGuard,
   ],
   exports: [PackagesService],

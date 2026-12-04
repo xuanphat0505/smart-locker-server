@@ -16,6 +16,8 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { PackagesService } from './packages.service';
 import { PackagesAdminService } from './packages-admin.service';
+import { ShipperAuthService } from './services/shipper-auth.service';
+import { PackagePickupService } from './services/package-pickup.service';
 import {
   DropOffPackageDto,
   PickupOtpDto,
@@ -69,27 +71,29 @@ export class PackagesController {
   constructor(
     private readonly packagesService: PackagesService,
     private readonly packagesAdminService: PackagesAdminService,
+    private readonly shipperAuthService: ShipperAuthService,
+    private readonly packagePickupService: PackagePickupService,
   ) {}
 
   // Gửi mã xác thực OTP 6 số tới số điện thoại của tài xế giao hàng
   @Post('shipper/send-otp')
   @ApiSendShipperOtpDoc()
   async sendShipperOtp(@Body() dto: SendShipperOtpDto) {
-    return this.packagesService.sendShipperOtp(dto);
+    return this.shipperAuthService.sendShipperOtp(dto);
   }
 
   // Xác minh mã OTP 6 số và cấp token phiên giao hàng tin cậy cho tài xế
   @Post('shipper/verify-otp')
   @ApiVerifyShipperOtpDoc()
   async verifyShipperOtp(@Body() dto: VerifyShipperOtpDto) {
-    return this.packagesService.verifyShipperOtp(dto);
+    return this.shipperAuthService.verifyShipperOtp(dto);
   }
 
   // Xác minh idToken từ Google Firebase và cấp token phiên giao hàng tin cậy cho tài xế
   @Post('shipper/verify-firebase-token')
   @ApiVerifyFirebaseTokenDoc()
   async verifyFirebaseToken(@Body() dto: VerifyFirebaseTokenDto) {
-    return this.packagesService.verifyFirebaseToken(dto);
+    return this.shipperAuthService.verifyFirebaseToken(dto);
   }
 
   // Tài xế gửi kiện hàng vào ngăn tủ không cần tài khoản
@@ -109,7 +113,7 @@ export class PackagesController {
     @Request() req: PickupAuthRequest & { user?: { sub?: string } },
   ) {
     assertKioskLockerMatch(req, dto.lockerCode);
-    return this.packagesService.pickupWithOtp(dto, req?.authSource, req?.user?.sub);
+    return this.packagePickupService.pickupWithOtp(dto, req?.authSource, req?.user?.sub);
   }
 
   // Quét mã QR token trước camera trạm tủ hoặc ứng dụng di động để mở khóa lấy bưu kiện
@@ -122,7 +126,7 @@ export class PackagesController {
     @Request() req: PickupAuthRequest & { user?: { sub?: string } },
   ) {
     assertKioskLockerMatch(req, dto.lockerCode);
-    return this.packagesService.pickupWithQr(dto, req?.authSource, req?.user?.sub);
+    return this.packagePickupService.pickupWithQr(dto, req?.authSource, req?.user?.sub);
   }
 
   // Nhận diện khuôn mặt cư dân trước camera trạm tủ để mở khóa lấy bưu kiện
@@ -147,7 +151,7 @@ export class PackagesController {
       ...(dto || { lockerCode: '' }),
       lockerCode: req.locker?.code ?? '',
     };
-    return this.packagesService.pickupWithFace(finalDto, file);
+    return this.packagePickupService.pickupWithFace(finalDto, file);
   }
 
   // Quản trị viên xem danh sách bưu kiện theo phạm vi tòa nhà (không chứa OTP và mã QR)

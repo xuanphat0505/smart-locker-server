@@ -24,7 +24,8 @@ import { AntiSpoofingService } from './anti-spoofing.service';
 import { FaceRecognitionService } from './face-recognition.service';
 import { FaceDetectorService } from './face-detector.service';
 import { MqttService } from '../../mqtt/mqtt.service';
-import { PaymentsService } from '../../payments/payments.service';
+import { PaymentFeeService } from '../../payments/services/payment-fee.service';
+import { PaymentIntentService } from '../../payments/services/payment-intent.service';
 import { PaymentType } from '../../payments/enums/payment.enums';
 import { Role } from '../../auth/enums/role.enum';
 import { ActivityLogsService } from '../../activity-logs/activity-logs.service';
@@ -57,7 +58,8 @@ export class FaceVerificationService {
     private readonly faceRecognitionService: FaceRecognitionService,
     private readonly faceDetectorService: FaceDetectorService,
     private readonly mqttService: MqttService,
-    private readonly paymentsService: PaymentsService,
+    private readonly paymentFeeService: PaymentFeeService,
+    private readonly paymentIntentService: PaymentIntentService,
     private readonly activityLogsService: ActivityLogsService,
   ) {}
 
@@ -288,11 +290,11 @@ export class FaceVerificationService {
     const matchedResident = bestMatch.resident;
 
     // Kiem tra cuoc phi luu kho va tinh trang qua han cua buu kien
-    const feeInfo = await this.paymentsService.checkFee(String(matchedPkg._id));
+    const feeInfo = await this.paymentFeeService.checkFee(String(matchedPkg._id));
 
     if (feeInfo.feeDue > 0) {
       // Khoi tao phien thanh toan SePay cho tram tu Kiosk
-      const intent = await this.paymentsService.createPaymentIntent(
+      const intent = await this.paymentIntentService.createPaymentIntent(
         {
           packageId: String(matchedPkg._id),
           paymentType: PaymentType.OVERDUE_PICKUP,
