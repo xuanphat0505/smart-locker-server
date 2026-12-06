@@ -407,6 +407,47 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  // Phát danh sách ngăn chứa kiện của cư dân vừa nhận diện khuôn mặt để màn hình trạm tủ cho người dùng chọn ngăn cần mở
+  async publishFaceSelect(
+    lockerCode: string,
+    selection: {
+      expiresInSec: number;
+      items: Array<{ packageId: string; boxNumber: number; feeDue: number }>;
+    },
+  ): Promise<boolean> {
+    const formattedCode = normalizeCode(lockerCode);
+    const topic = `smartlocker/${formattedCode}/control`;
+
+    const payload = JSON.stringify({
+      command: 'FACE_SELECT',
+      lockerCode: formattedCode,
+      expiresInSec: selection.expiresInSec,
+      items: selection.items,
+      timestamp: Date.now(),
+    });
+
+    return new Promise((resolve) => {
+      if (!this.client || !this.isConnected) {
+        this.logger.warn(
+          `MQTT chưa kết nối, không gửi được danh sách chọn ngăn tới trạm ${formattedCode}`,
+        );
+        return resolve(false);
+      }
+
+      this.client.publish(topic, payload, { qos: 1 }, (err) => {
+        if (err) {
+          this.logger.error(`Lỗi khi phát lệnh FACE_SELECT tới ${topic}: ${err.message}`);
+          resolve(false);
+        } else {
+          this.logger.log(
+            `[MQTT_OUT] [${topic}] Đã phát lệnh FACE_SELECT với ${selection.items.length} ngăn`,
+          );
+          resolve(true);
+        }
+      });
+    });
+  }
+
   // Kiểm tra trạng thái kết nối của MQTT Client
   isBrokerConnected(): boolean {
     return this.isConnected;

@@ -4,6 +4,7 @@ import {
   HttpStatus,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
@@ -11,7 +12,7 @@ import { HydratedDocument, Model } from 'mongoose';
 import { Package } from '../schemas';
 import { Locker } from '../../lockers/schemas/locker.schema';
 import { Box } from '../../lockers/schemas/box.schema';
-import { PickupOtpDto, PickupQrDto, PickupFaceDto } from '../dto';
+import { PickupOtpDto, PickupQrDto, PickupFaceDto, ConfirmFacePickupDto } from '../dto';
 import { LockerAction } from '../../lockers/enums';
 import { Role } from '../../auth/enums/role.enum';
 import { MqttService } from '../../mqtt/mqtt.service';
@@ -22,7 +23,8 @@ import { PaymentType } from '../../payments/enums/payment.enums';
 import { ActivityLogsService } from '../../activity-logs/activity-logs.service';
 import { PickupAttemptLimiter } from '../utils/pickup-attempt-limiter';
 import { PickupErrorCode, buildPickupError } from '../utils/pickup-error.util';
-import type { VerifyFaceHardwareResult } from '../../ai/interfaces/face-verification.interface';
+import type { FaceIdentificationResult } from '../../ai/interfaces/face-verification.interface';
+import { FacePickupSelectionStore } from '../utils/face-pickup-selection.store';
 import {
   PICKUPABLE_STATUSES,
   claimPackageForPickup,
@@ -54,6 +56,10 @@ const FACE_PICKUP_MAX_FAILURES = 10;
 const FACE_PICKUP_WINDOW_MS = 5 * 60 * 1000;
 const FACE_PICKUP_LOCK_MS = 5 * 60 * 1000;
 
+// Phiên chọn ngăn sau khi nhận diện khuôn mặt còn hiệu lực 60 giây, danh sách gửi xuống tủ tối đa 8 ngăn
+const FACE_SELECTION_TTL_MS = 60 * 1000;
+const FACE_SELECT_MAX_ITEMS = 8;
+
 // Dịch vụ nhận hàng tại tủ bằng mã OTP, mã QR hoặc khuôn mặt, kèm bộ đếm khóa tạm khi nhập sai nhiều lần
 @Injectable()
 export class PackagePickupService {
@@ -76,6 +82,8 @@ export class PackagePickupService {
     FACE_PICKUP_WINDOW_MS,
     FACE_PICKUP_LOCK_MS,
   );
+
+  private readonly faceSelections = new FacePickupSelectionStore(FACE_SELECTION_TTL_MS);
 
   constructor(
     @InjectModel(Package.name) private readonly packageModel: Model<Package>,
@@ -378,15 +386,18 @@ export class PackagePickupService {
   }
 
   // Nhận diện khuôn mặt và khóa tạm trạm tủ khi liên tiếp bị từ chối vì sai khuôn mặt hoặc khuôn mặt giả
-  private async verifyFaceWithLockout(
+  private async identifyFaceWithLockout(
     lockerCode: string,
     imageBuffer: Buffer,
-  ): Promise<VerifyFaceHardwareResult> {
+  ): Promise<FaceIdentificationResult> {
     const faceKey = normalizeCode(lockerCode);
     this.assertNotLockedOut(this.facePickupLimiter, faceKey);
 
     try {
-      const result = await this.faceVerificationService.verifyAndUnlock(lockerCode, imageBuffer);
+      const result = await this.faceVerificationService.identifyResidentAtLocker(
+        lockerCode,
+        imageBuffer,
+      );
       this.facePickupLimiter.reset(faceKey);
       return result;
     } catch (error) {
@@ -397,7 +408,7 @@ export class PackagePickupService {
     }
   }
 
-  // Nhận diện khuôn mặt cư dân trước camera trạm tủ để mở khóa lấy bưu kiện
+  // Nhận diện khuôn mặt cư dân trước camera trạm tủ, mở ngay khi chỉ có một kiện hoặc gửi danh sách ngăn để cư dân chọn
   async pickupWithFace(dto?: PickupFaceDto, file?: Express.Multer.File) {
     if (!dto?.lockerCode) {
       throw new BadRequestException('Vui lòng cung cấp mã trạm tủ (lockerCode)');
@@ -418,45 +429,131 @@ export class PackagePickupService {
       );
     }
 
-    const result = await this.verifyFaceWithLockout(dto.lockerCode, imageBuffer);
+    const identified = await this.identifyFaceWithLockout(dto.lockerCode, imageBuffer);
+    const scores = {
+      matchScore: identified.matchScore,
+      livenessScore: identified.livenessScore,
+    };
 
-    if (result.requiresPayment) {
-      return {
-        requiresPayment: true,
-        action: 'PAYMENT_REQUIRED',
-        message:
-          result.message ||
-          `Bưu kiện tại ngăn số ${result.boxNumber} cần thanh toán phí trước khi nhận tủ.`,
-        boxNumber: result.boxNumber,
-        feeAmount: result.feeAmount,
-        orderCode: result.orderCode,
-        qrPayload: result.qrPayload,
-        paymentUrl: result.paymentUrl,
-        package: {
-          trackingNumber: result.trackingNumber,
-          receiverName: result.residentName,
-          receiverPhone: result.residentPhone,
-          apartment: result.apartment,
-        },
-        matchScore: result.matchScore,
-        livenessScore: result.livenessScore,
-        inferenceTimeMs: result.inferenceTimeMs,
-      };
+    if (identified.packages.length > 1) {
+      return { ...(await this.offerFacePackageSelection(identified)), ...scores };
     }
 
+    const result = await this.pickupFacePackage(identified.locker, identified.packages[0], {
+      ...scores,
+      verificationMethod: 'AI_FACE_ID',
+    });
+    return { ...result, ...scores };
+  }
+
+  // Gửi danh sách ngăn của cư dân xuống màn hình trạm tủ, kiện miễn phí đứng trước rồi tới kiện gửi sớm, và mở phiên chờ cư dân chọn
+  private async offerFacePackageSelection(identified: FaceIdentificationResult) {
+    const { locker, residentId, packages } = identified;
+
+    const withFees = await Promise.all(
+      packages.slice(0, FACE_SELECT_MAX_ITEMS).map(async (pkg) => {
+        const { feeDue } = await this.paymentFeeService.checkFee(String(pkg._id));
+        return { packageId: String(pkg._id), boxNumber: pkg.boxNumber, feeDue };
+      }),
+    );
+    // Sắp xếp ổn định nên các kiện cùng nhóm phí vẫn giữ thứ tự gửi vào tủ
+    const items = withFees.sort((a, b) => Number(a.feeDue > 0) - Number(b.feeDue > 0));
+
+    this.faceSelections.open(
+      normalizeCode(locker.code),
+      String(residentId),
+      items.map((item) => item.packageId),
+    );
+
+    const published = await this.mqttService.publishFaceSelect(locker.code, {
+      expiresInSec: FACE_SELECTION_TTL_MS / 1000,
+      items,
+    });
+    if (!published) {
+      throw new ServiceUnavailableException(
+        'Không gửi được danh sách ngăn tới trạm tủ, vui lòng thử lại',
+      );
+    }
+
+    this.logger.log(
+      `[FACE_SELECT] Trạm ${locker.code} - Cư dân ${identified.residentName} có ${items.length} kiện, chờ chọn ngăn`,
+    );
+
     return {
-      message: `Xác thực khuôn mặt thành công. Cửa ngăn tủ số ${result.boxNumber} đã mở!`,
-      package: {
-        trackingNumber: result.trackingNumber,
-        receiverName: result.residentName,
-        receiverPhone: result.residentPhone,
-        apartment: result.apartment,
-      },
-      boxNumber: result.boxNumber,
-      action: 'OPEN_DOOR',
-      matchScore: result.matchScore,
-      livenessScore: result.livenessScore,
-      inferenceTimeMs: result.inferenceTimeMs,
+      requiresSelection: true,
+      action: 'SELECT_PACKAGE',
+      itemCount: items.length,
+      message: `Cư dân có ${items.length} bưu kiện, vui lòng chọn ngăn cần mở trên màn hình trạm tủ`,
     };
+  }
+
+  // Cư dân chọn một ngăn trên màn hình trạm tủ sau khi khuôn mặt khớp với nhiều kiện, phiên chọn chỉ dùng được một lần
+  async confirmFacePickup(dto: ConfirmFacePickupDto) {
+    const lockerCode = normalizeCode(dto.lockerCode);
+    this.assertNotLockedOut(this.kioskPickupLimiter, lockerCode);
+
+    const selection = this.faceSelections.consume(lockerCode, dto.packageId);
+    if (!selection) {
+      this.kioskPickupLimiter.recordFailure(lockerCode);
+      throw buildPickupError(
+        HttpStatus.BAD_REQUEST,
+        PickupErrorCode.SELECTION_EXPIRED,
+        'Phiên chọn ngăn đã hết hạn, vui lòng quét khuôn mặt lại',
+      );
+    }
+
+    const locker = await this.lockerModel.findOne({ code: lockerCode });
+    if (!locker) {
+      throw buildPickupError(
+        HttpStatus.NOT_FOUND,
+        PickupErrorCode.LOCKER_NOT_FOUND,
+        `Trạm tủ với mã ${dto.lockerCode} không tồn tại`,
+      );
+    }
+
+    // Kiểm tra lại kiện vì có thể đã được nhận bằng cách khác trong lúc cư dân đang chọn
+    const pkg = await this.packageModel.findOne({
+      _id: dto.packageId,
+      lockerId: locker._id,
+      residentId: selection.residentId,
+      status: { $in: PICKUPABLE_STATUSES },
+    });
+    if (!pkg) {
+      throw buildPickupError(
+        HttpStatus.BAD_REQUEST,
+        PickupErrorCode.CODE_INVALID,
+        'Bưu kiện không còn chờ nhận tại ngăn này',
+      );
+    }
+
+    return this.pickupFacePackage(locker, pkg, {
+      verificationMethod: 'AI_FACE_ID',
+      selectedFromCount: selection.packageIds.length,
+    });
+  }
+
+  // Mở ngăn của một kiện đã xác định bằng khuôn mặt, hoặc yêu cầu thanh toán trên màn hình trạm tủ nếu kiện còn phí
+  private async pickupFacePackage(
+    locker: HydratedDocument<Locker>,
+    pkg: HydratedDocument<Package>,
+    metadata: Record<string, unknown>,
+  ) {
+    const paymentRequired = await this.buildPaymentRequiredResult(
+      locker,
+      pkg,
+      true,
+      '[FACE_PICKUP]',
+    );
+    if (paymentRequired) return paymentRequired;
+
+    const result = await this.completePickup({
+      locker,
+      pkg,
+      claimErrorMessage: 'Bưu kiện đã được nhận trước đó bởi một yêu cầu khác',
+      action: LockerAction.PICKUP_FACE_ID,
+      message: `Xác thực khuôn mặt thành công. Cửa ngăn tủ số ${pkg.boxNumber} đã mở!`,
+      metadata,
+    });
+    return { ...result, package: { ...result.package, receiverName: pkg.receiverName } };
   }
 }

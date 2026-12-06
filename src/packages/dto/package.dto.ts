@@ -5,6 +5,7 @@ import {
   Min,
   IsOptional,
   IsEnum,
+  IsMongoId,
   Length,
   Matches,
 } from 'class-validator';
@@ -236,4 +237,22 @@ export class PickupFaceDto {
   @IsOptional()
   @IsString({ message: 'Chuỗi Base64 phải là chuỗi hợp lệ' })
   imageBase64?: string;
+}
+
+// DTO màn hình trạm tủ gửi ngăn cư dân đã chọn sau khi nhận diện khuôn mặt khớp với nhiều kiện
+export class ConfirmFacePickupDto {
+  @ApiProperty({
+    example: 'LK-S101-01',
+    description: 'Mã trạm tủ đang hiển thị danh sách chọn ngăn',
+  })
+  @IsString({ message: 'Mã trạm tủ phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Mã trạm tủ không được để trống' })
+  lockerCode: string;
+
+  @ApiProperty({
+    example: '665f1c2b9a1e4b0012345678',
+    description: 'Mã bưu kiện cư dân chọn trong danh sách đã gửi xuống trạm tủ',
+  })
+  @IsMongoId({ message: 'Mã bưu kiện không hợp lệ' })
+  packageId: string;
 }

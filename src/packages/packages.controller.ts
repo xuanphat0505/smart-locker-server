@@ -23,6 +23,7 @@ import {
   PickupOtpDto,
   PickupQrDto,
   PickupFaceDto,
+  ConfirmFacePickupDto,
   SendShipperOtpDto,
   VerifyShipperOtpDto,
   VerifyFirebaseTokenDto,
@@ -51,6 +52,7 @@ import {
   ApiPickupOtpDoc,
   ApiPickupQrDoc,
   ApiPickupFaceDoc,
+  ApiConfirmFacePickupDoc,
   ApiSendShipperOtpDoc,
   ApiVerifyShipperOtpDoc,
   ApiVerifyFirebaseTokenDoc,
@@ -152,6 +154,25 @@ export class PackagesController {
       lockerCode: req.locker?.code ?? '',
     };
     return this.packagePickupService.pickupWithFace(finalDto, file);
+  }
+
+  // Màn hình trạm tủ gửi ngăn cư dân đã chọn sau khi khuôn mặt khớp với nhiều kiện
+  @Post('pickup/face/confirm')
+  @UseGuards(PickupAuthGuard, PickupThrottlerGuard)
+  @Throttle(PICKUP_THROTTLE)
+  @ApiConfirmFacePickupDoc()
+  async confirmFacePickup(@Request() req: PickupAuthRequest, @Body() dto: ConfirmFacePickupDto) {
+    // Chỉ màn hình trạm tủ được xác nhận lựa chọn, ứng dụng di động không dùng luồng này
+    if (!isKioskRequest(req?.authSource)) {
+      throw new ForbiddenException('Chọn ngăn sau nhận diện khuôn mặt chỉ khả dụng tại trạm tủ');
+    }
+    assertKioskLockerMatch(req, dto.lockerCode);
+
+    // Luôn dùng trạm đã xác thực bằng API key, không tin mã trạm trong body
+    return this.packagePickupService.confirmFacePickup({
+      ...dto,
+      lockerCode: req.locker?.code ?? '',
+    });
   }
 
   // Quản trị viên xem danh sách bưu kiện theo phạm vi tòa nhà (không chứa OTP và mã QR)

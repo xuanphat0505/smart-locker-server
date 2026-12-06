@@ -204,6 +204,29 @@ export function ApiPickupFaceDoc() {
   );
 }
 
+// Tài liệu Swagger cho endpoint màn hình trạm tủ gửi ngăn cư dân đã chọn sau nhận diện khuôn mặt
+export function ApiConfirmFacePickupDoc() {
+  return applyDecorators(
+    ApiOperation({
+      summary: 'Xác nhận ngăn cư dân chọn sau khi nhận diện khuôn mặt',
+      description:
+        'Khi khuôn mặt khớp với cư dân có nhiều kiện, máy chủ gửi danh sách ngăn xuống trạm tủ qua MQTT (lệnh FACE_SELECT). Màn hình trạm tủ gọi API này với kiện cư dân đã chọn. Phiên chọn hiệu lực 60 giây và chỉ dùng một lần. Phản hồi có cùng dạng với API nhận hàng bằng OTP',
+    }),
+    ApiResponse({
+      status: 200,
+      description: 'Đã mở ngăn được chọn, hoặc trả yêu cầu thanh toán nếu kiện còn phí',
+    }),
+    ApiResponse({
+      status: 400,
+      description: 'Phiên chọn đã hết hạn (SELECTION_EXPIRED) hoặc kiện không còn chờ nhận',
+    }),
+    ApiResponse({
+      status: 403,
+      description: 'Yêu cầu không đến từ thiết bị của trạm tủ',
+    }),
+  );
+}
+
 // Tài liệu Swagger cho endpoint gửi mã OTP xác thực SĐT của tài xế
 export function ApiSendShipperOtpDoc() {
   return applyDecorators(

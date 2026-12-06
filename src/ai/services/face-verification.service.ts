@@ -9,28 +9,16 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Package } from '../../packages/schemas/package.schema';
 import { Locker } from '../../lockers/schemas/locker.schema';
-import { Box } from '../../lockers/schemas/box.schema';
 import { User } from '../../users/schemas/user.schema';
-import {
-  claimPackageForPickup,
-  PICKUPABLE_STATUSES,
-  releaseBoxAfterPickup,
-} from '../../packages/utils/package-status.util';
-import { LockerAction } from '../../lockers/enums/locker.enums';
+import { PICKUPABLE_STATUSES } from '../../packages/utils/package-status.util';
 import { AntiSpoofingService } from './anti-spoofing.service';
 import { FaceRecognitionService } from './face-recognition.service';
 import { FaceDetectorService } from './face-detector.service';
-import { MqttService } from '../../mqtt/mqtt.service';
-import { PaymentFeeService } from '../../payments/services/payment-fee.service';
-import { PaymentIntentService } from '../../payments/services/payment-intent.service';
-import { PaymentType } from '../../payments/enums/payment.enums';
-import { Role } from '../../auth/enums/role.enum';
-import { ActivityLogsService } from '../../activity-logs/activity-logs.service';
 import {
-  VerifyFaceHardwareResult,
+  FaceIdentificationResult,
   EnrollFaceResult,
   ProcessEnrollmentResult,
   CheckFaceMatchResult,
@@ -50,17 +38,11 @@ export class FaceVerificationService {
     private readonly packageModel: Model<Package>,
     @InjectModel(Locker.name)
     private readonly lockerModel: Model<Locker>,
-    @InjectModel(Box.name)
-    private readonly boxModel: Model<Box>,
     @InjectModel(User.name)
     private readonly userModel: Model<User>,
     private readonly antiSpoofingService: AntiSpoofingService,
     private readonly faceRecognitionService: FaceRecognitionService,
     private readonly faceDetectorService: FaceDetectorService,
-    private readonly mqttService: MqttService,
-    private readonly paymentFeeService: PaymentFeeService,
-    private readonly paymentIntentService: PaymentIntentService,
-    private readonly activityLogsService: ActivityLogsService,
   ) {}
 
   // Tính toán vector trung bình và chuẩn hóa chuẩn L2 từ danh sách các vector đặc trưng khuôn mặt đa góc
@@ -179,11 +161,11 @@ export class FaceVerificationService {
     }
   }
 
-  // Xac thuc khuon mat tu camera trạm tu Kiosk va thuc hien mo ngan tu tuong ung
-  async verifyAndUnlock(
+  // Nhận diện cư dân trước camera trạm tủ rồi trả về mọi kiện của cư dân đó đang chờ nhận tại trạm, không mở tủ
+  async identifyResidentAtLocker(
     lockerCode: string,
     imageBuffer: Buffer,
-  ): Promise<VerifyFaceHardwareResult> {
+  ): Promise<FaceIdentificationResult> {
     const startTime = Date.now();
 
     // Chỉ lưu ảnh camera để gỡ lỗi khi bật SAVE_FACE_DEBUG_IMAGES, vì đây là dữ liệu sinh trắc học của cả người ngoài
@@ -245,13 +227,12 @@ export class FaceVerificationService {
 
     // Buoc 5: Thuat toan so khop pham vi cuc bo 1:N giua anh camera va cu dan co don hang
     let bestMatch: {
-      package: Package;
-      resident: User;
+      resident: User & { _id: Types.ObjectId };
       score: number;
     } | null = null;
 
     for (const pkg of activePackages) {
-      const resident = pkg.residentId as unknown as User;
+      const resident = pkg.residentId as unknown as User & { _id: Types.ObjectId };
       if (
         !resident ||
         !resident.faceAuth?.enabled ||
@@ -268,11 +249,7 @@ export class FaceVerificationService {
 
       if (similarity >= FACE_MATCH_THRESHOLD) {
         if (!bestMatch || similarity > bestMatch.score) {
-          bestMatch = {
-            package: pkg,
-            resident,
-            score: similarity,
-          };
+          bestMatch = { resident, score: similarity };
         }
       }
     }
@@ -286,114 +263,30 @@ export class FaceVerificationService {
       );
     }
 
-    const matchedPkg = bestMatch.package;
-    const matchedResident = bestMatch.resident;
+    // Lấy lại các kiện của cư dân đã khớp theo thứ tự gửi vào tủ, kiện gửi sớm đứng trước
+    const packages = await this.packageModel
+      .find({
+        lockerId: locker._id,
+        residentId: bestMatch.resident._id,
+        status: { $in: PICKUPABLE_STATUSES },
+      })
+      .sort({ droppedOffAt: 1, _id: 1 });
 
-    // Kiem tra cuoc phi luu kho va tinh trang qua han cua buu kien
-    const feeInfo = await this.paymentFeeService.checkFee(String(matchedPkg._id));
-
-    if (feeInfo.feeDue > 0) {
-      // Khoi tao phien thanh toan SePay cho tram tu Kiosk
-      const intent = await this.paymentIntentService.createPaymentIntent(
-        {
-          packageId: String(matchedPkg._id),
-          paymentType: PaymentType.OVERDUE_PICKUP,
-        },
-        undefined,
-        { isKiosk: true },
-      );
-
-      const paymentMessage = feeInfo.isOverdue
-        ? `Bưu kiện tại Ngăn #${matchedPkg.boxNumber} đã quá hạn lưu kho. Vui lòng quét mã QR trên màn hình Kiosk để nộp phí mở tủ.`
-        : `Vui lòng quét mã QR trên màn hình Kiosk để thanh toán phí nhận hàng Ngăn #${matchedPkg.boxNumber}.`;
-
-      // Phat ban tin MQTT yeu cau tram tu hien thi ma QR thanh toan tren man hinh LCD
-      await this.mqttService.publishPaymentRequired(locker.code, matchedPkg.boxNumber, {
-        orderCode: intent.orderCode,
-        feeAmount: intent.amount,
-        qrPayload: intent.qrPayload,
-        paymentUrl: intent.paymentUrl,
-        residentName: matchedResident.name || matchedPkg.receiverName,
-        message: paymentMessage,
-      });
-
-      this.logger.log(
-        `[FACE_PAYMENT_REQUIRED] Tram ${locker.code} - Cu dan ${matchedResident.name} - Ngan #${matchedPkg.boxNumber} can nop phi: ${intent.amount} VND (Order #${intent.orderCode})`,
-      );
-
-      const totalInferenceTime = Date.now() - startTime;
-
-      return {
-        success: false,
-        requiresPayment: true,
-        boxNumber: matchedPkg.boxNumber,
-        feeAmount: intent.amount,
-        orderCode: intent.orderCode,
-        qrPayload: intent.qrPayload,
-        paymentUrl: intent.paymentUrl,
-        message: paymentMessage,
-        residentName: matchedResident.name || matchedPkg.receiverName,
-        residentPhone: matchedResident.phone || matchedPkg.receiverPhone,
-        apartment: matchedResident.apartment || matchedPkg.apartment,
-        trackingNumber: matchedPkg.trackingNumber,
-        matchScore: bestMatch.score,
-        livenessScore: livenessResult.livenessScore,
-        inferenceTimeMs: totalInferenceTime,
-      };
+    if (packages.length === 0) {
+      throw new NotFoundException('Buu kien cua cu dan da duoc nhan truoc do');
     }
 
-    // Chiem quyen nhan kien bang mot lenh cap nhat duy nhat de hai yeu cau dong thoi khong cung mo tu
-    const claimedPkg = await claimPackageForPickup(this.packageModel, matchedPkg._id);
-    if (!claimedPkg) {
-      throw new BadRequestException('Buu kien da duoc nhan truoc do boi mot yeu cau khac');
-    }
-
-    // Phat lenh mo khoa Solenoid toi phan cung ESP32 qua MQTT ngay sau khi chiem quyen nhan kien
-    this.mqttService.publishDoorUnlock(locker.code, matchedPkg.boxNumber).catch((err) => {
-      this.logger.error(
-        `Loi khi phat lenh MQTT mo ngan ${matchedPkg.boxNumber} tai tram ${locker.code}: ${err}`,
-      );
-    });
-
-    // Buoc 6: Giai phong ngan tu ve trang thai kha dung
-    await releaseBoxAfterPickup(this.boxModel, matchedPkg.boxId);
-
-    // Ghi nhat ky su kien mo tu bang Face ID
-    await this.activityLogsService.recordLockerAction({
-      locker,
-      boxNumber: matchedPkg.boxNumber,
-      packageId: matchedPkg._id,
-      action: LockerAction.PICKUP_FACE_ID,
-      performedBy: matchedResident.phone || matchedPkg.receiverPhone,
-      status: 'SUCCESS',
-      actor: {
-        userId: matchedResident._id,
-        name: matchedResident.name,
-        phone: matchedResident.phone,
-        role: Role.RESIDENT,
-      },
-      metadata: {
-        matchScore: bestMatch.score,
-        livenessScore: livenessResult.livenessScore,
-        verificationMethod: 'AI_FACE_ID',
-      },
-    });
-
-    const totalInferenceTime = Date.now() - startTime;
     this.logger.log(
-      `Xac thuc Face ID thanh cong: Cu dan ${matchedResident.name} - Ngan #${matchedPkg.boxNumber} - Do tuong dong: ${(bestMatch.score * 100).toFixed(1)}% - Tong thoi gian: ${totalInferenceTime}ms`,
+      `Nhan dien Face ID thanh cong: Cu dan ${bestMatch.resident.name} - ${packages.length} buu kien cho nhan - Do tuong dong: ${(bestMatch.score * 100).toFixed(1)}% - Tong thoi gian: ${Date.now() - startTime}ms`,
     );
 
     return {
-      success: true,
-      boxNumber: matchedPkg.boxNumber,
-      residentName: matchedResident.name || matchedPkg.receiverName,
-      residentPhone: matchedResident.phone || matchedPkg.receiverPhone,
-      apartment: matchedResident.apartment || matchedPkg.apartment,
-      trackingNumber: matchedPkg.trackingNumber,
+      locker,
+      residentId: bestMatch.resident._id,
+      residentName: bestMatch.resident.name,
+      packages,
       matchScore: bestMatch.score,
       livenessScore: livenessResult.livenessScore,
-      inferenceTimeMs: totalInferenceTime,
     };
   }
 

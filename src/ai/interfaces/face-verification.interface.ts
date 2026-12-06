@@ -1,20 +1,15 @@
-// Định nghĩa kết quả trả về khi xác thực khuôn mặt mở tủ tại Kiosk
-export interface VerifyFaceHardwareResult {
-  success: boolean;
-  boxNumber: number;
+import type { HydratedDocument, Types } from 'mongoose';
+import type { Locker } from '../../lockers/schemas/locker.schema';
+import type { Package } from '../../packages/schemas/package.schema';
+
+// Kết quả nhận diện cư dân trước camera trạm tủ kèm các kiện của cư dân đó đang chờ nhận tại trạm, kiện gửi sớm đứng trước
+export interface FaceIdentificationResult {
+  locker: HydratedDocument<Locker>;
+  residentId: Types.ObjectId;
   residentName: string;
-  residentPhone: string;
-  apartment: string;
-  trackingNumber: string;
+  packages: HydratedDocument<Package>[];
   matchScore: number;
   livenessScore: number;
-  inferenceTimeMs: number;
-  requiresPayment?: boolean;
-  feeAmount?: number;
-  orderCode?: number;
-  qrPayload?: string;
-  paymentUrl?: string;
-  message?: string;
 }
 
 // Định nghĩa kết quả trả về khi cư dân đăng ký Face ID thành công

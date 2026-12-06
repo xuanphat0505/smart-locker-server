@@ -6,6 +6,7 @@ export enum PickupErrorCode {
   PICKUP_LOCKED = 'PICKUP_LOCKED',
   QR_PROOF_EXPIRED = 'QR_PROOF_EXPIRED',
   LOCKER_NOT_FOUND = 'LOCKER_NOT_FOUND',
+  SELECTION_EXPIRED = 'SELECTION_EXPIRED',
 }
 
 // Dựng lỗi HTTP kèm mã lỗi; trường message giữ nguyên cho ứng dụng di động hiển thị
