@@ -8,10 +8,12 @@ import {
   IsMongoId,
   Length,
   Matches,
+  MaxLength,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { BoxSize } from '../../lockers/enums/locker.enums';
 import { VN_PHONE_REGEX } from '../../common/utils/text.util';
+import { PACKAGE_NOTE_MAX_LENGTH } from '../schemas/package.schema';
 
 // DTO tài xế gửi kiện hàng vào ngăn tủ không cần tài khoản (Guest Shipper)
 export class DropOffPackageDto {
@@ -91,6 +93,9 @@ export class DropOffPackageDto {
   })
   @IsString()
   @IsOptional()
+  @MaxLength(PACKAGE_NOTE_MAX_LENGTH, {
+    message: `Ghi chú tối đa ${PACKAGE_NOTE_MAX_LENGTH} ký tự`,
+  })
   note?: string;
 
   @ApiProperty({

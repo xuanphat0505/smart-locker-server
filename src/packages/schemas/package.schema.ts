@@ -3,6 +3,9 @@ import { Document, Types, Schema as MongooseSchema } from 'mongoose';
 import { PackageStatus } from '../enums/package.enums';
 import { BoxSize } from '../../lockers/enums/locker.enums';
 
+// Số ký tự tối đa của ghi chú tài xế đính kèm kiện hàng
+export const PACKAGE_NOTE_MAX_LENGTH = 200;
+
 // Thực thể bưu kiện đại diện cho một kiện hàng được lưu trữ trong ngăn tủ
 @Schema({ timestamps: true })
 export class Package extends Document {
@@ -177,7 +180,7 @@ export class Package extends Document {
   expiryWarnedAt?: Date;
 
   // Ghi chú đính kèm của đơn hàng
-  @Prop({ required: false, trim: true })
+  @Prop({ required: false, trim: true, maxlength: PACKAGE_NOTE_MAX_LENGTH })
   note?: string;
 }
 
