@@ -10,6 +10,7 @@ import { PaginatedResult } from '../common/dto/pagination.dto';
 import { resolveBuildingScope, toObjectIdOrUndefined } from '../common/utils/building-scope.util';
 import { escapeRegex } from '../common/utils/text.util';
 import { buildLockerActivityEntry } from './utils/build-locker-activity';
+import { NotificationsGateway } from '../notifications/notifications.gateway';
 import { ActivityLogStatsQueryDto, QueryActivityLogDto } from './dto/query-activity-log.dto';
 import {
   ActivityActorInput,
@@ -32,12 +33,13 @@ export class ActivityLogsService {
     @InjectModel(LockerLog.name)
     private readonly lockerLogModel: Model<LockerLog>,
     @InjectModel(User.name) private readonly userModel: Model<User>,
+    private readonly notificationsGateway: NotificationsGateway,
   ) {}
 
-  // Ghi một bản ghi nhật ký thao tác; lỗi chỉ được cảnh báo và không bao giờ làm hỏng nghiệp vụ gọi nó
+  // Ghi một bản ghi nhật ký thao tác rồi báo trang quản trị qua socket; lỗi chỉ được cảnh báo và không bao giờ làm hỏng nghiệp vụ gọi nó
   async log(input: CreateActivityLogInput): Promise<void> {
     try {
-      await this.activityLogModel.create({
+      const created = await this.activityLogModel.create({
         actor: {
           ...input.actor,
           userId: toObjectIdOrUndefined(input.actor.userId),
@@ -49,6 +51,14 @@ export class ActivityLogsService {
         description: input.description,
         target: input.target,
         metadata: input.metadata,
+      });
+
+      this.notificationsGateway.notifyActivityLog({
+        id: String(created._id),
+        buildingId: created.buildingId ? String(created.buildingId) : undefined,
+        category: created.category,
+        status: created.status,
+        createdAt: created.createdAt,
       });
     } catch (err) {
       this.logger.warn(

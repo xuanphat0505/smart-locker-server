@@ -11,6 +11,7 @@ import { Package } from '../packages/schemas';
 import { PackageStatus } from '../packages/enums';
 import { verifyDepositToken } from '../packages/utils/package-code.util';
 import { normalizeCode } from '../common/utils/text.util';
+import { ACTIVITY_LOG_SYSTEM_ROOM, activityLogBuildingRoomName } from './utils/socket-rooms';
 
 // Người dùng đã xác thực của một kết nối socket, lấy từ access token lúc bắt tay
 export interface SocketUser {
@@ -81,6 +82,15 @@ export class SocketAccessService {
     if (user?.role === Role.SYSTEM_ADMIN) return true;
     if (user && this.isBuildingMember(user, String(locker.buildingId))) return true;
     return this.hasPendingDeposit(locker._id, deposit);
+  }
+
+  // Chọn phòng nhật ký thao tác theo vai trò: quản trị hệ thống nghe toàn bộ, quản trị tòa chỉ nghe tòa lấy từ token, vai trò khác không được vào
+  resolveActivityLogRoom(user: SocketUser | null): string | null {
+    if (user?.role === Role.SYSTEM_ADMIN) return ACTIVITY_LOG_SYSTEM_ROOM;
+    if (user?.role === Role.BUILDING_ADMIN && user.buildingId) {
+      return activityLogBuildingRoomName(user.buildingId);
+    }
+    return null;
   }
 
   // Quản trị tòa hoặc cư dân đang hoạt động thuộc đúng tòa nhà

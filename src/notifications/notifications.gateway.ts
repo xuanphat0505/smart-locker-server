@@ -11,7 +11,24 @@ import {
 import { Server, Socket } from 'socket.io';
 import { Logger } from '@nestjs/common';
 import { normalizeCode } from '../common/utils/text.util';
+import { ActivityCategory, ActivityStatus } from '../activity-logs/enums/activity-log.enums';
 import { DepositCredential, SocketAccessService, SocketUser } from './socket-access.service';
+import {
+  ACTIVITY_LOG_SYSTEM_ROOM,
+  activityLogBuildingRoomName,
+  buildingRoomName,
+  lockerRoomName,
+  residentRoomName,
+} from './utils/socket-rooms';
+
+// Tín hiệu có nhật ký thao tác mới, chỉ mang thông tin tối thiểu để trang quản trị tự tải lại theo bộ lọc của mình
+export interface ActivityLogSignal {
+  id: string;
+  buildingId?: string;
+  category: ActivityCategory;
+  status: ActivityStatus;
+  createdAt: Date;
+}
 
 // Trạng thái cảm biến của một ngăn trong bản tin tổng hợp của trạm
 export interface BoxSensorState {
@@ -92,7 +109,7 @@ export class NotificationsGateway
       this.denyJoin(client, 'building');
       return;
     }
-    const roomName = `building_${payload.buildingId}`;
+    const roomName = buildingRoomName(payload.buildingId);
     await client.join(roomName);
     this.logger.log(`Client ${client.id} đã tham gia phòng: ${roomName}`);
     client.emit('joined_building', {
@@ -108,7 +125,7 @@ export class NotificationsGateway
     @MessageBody() payload: { buildingId: string },
   ): Promise<void> {
     if (payload?.buildingId) {
-      const roomName = `building_${payload.buildingId}`;
+      const roomName = buildingRoomName(payload.buildingId);
       await client.leave(roomName);
       this.logger.log(`Client ${client.id} đã rời khỏi phòng: ${roomName}`);
     }
@@ -122,7 +139,7 @@ export class NotificationsGateway
       this.denyJoin(client, 'resident');
       return;
     }
-    const roomName = `resident_${user.userId}`;
+    const roomName = residentRoomName(user.userId);
     await client.join(roomName);
     this.logger.log(`Cư dân ${client.id} đã tham gia phòng: ${roomName}`);
   }
@@ -142,7 +159,7 @@ export class NotificationsGateway
       this.denyJoin(client, 'locker');
       return;
     }
-    const roomName = `locker_${normalizeCode(payload.lockerCode)}`;
+    const roomName = lockerRoomName(payload.lockerCode);
     await client.join(roomName);
     this.logger.log(`Client ${client.id} đã tham gia phòng tủ: ${roomName}`);
     client.emit('joined_locker', {
@@ -158,15 +175,47 @@ export class NotificationsGateway
     @MessageBody() payload: { lockerCode: string },
   ): Promise<void> {
     if (payload?.lockerCode) {
-      const roomName = `locker_${normalizeCode(payload.lockerCode)}`;
+      const roomName = lockerRoomName(payload.lockerCode);
       await client.leave(roomName);
       this.logger.log(`Client ${client.id} đã rời khỏi phòng tủ: ${roomName}`);
     }
   }
 
+  // Quản trị viên vào phòng nhật ký thao tác; phòng được chọn từ token nên quản trị tòa không thể nghe nhật ký của tòa khác
+  @SubscribeMessage('join_activity_logs')
+  async handleJoinActivityLogs(@ConnectedSocket() client: Socket): Promise<void> {
+    const roomName = this.socketAccess.resolveActivityLogRoom(this.getUser(client));
+    if (!roomName) {
+      this.denyJoin(client, 'activity_logs');
+      return;
+    }
+    await client.join(roomName);
+    this.logger.log(`Client ${client.id} đã tham gia phòng nhật ký: ${roomName}`);
+    client.emit('joined_activity_logs', { room: roomName });
+  }
+
+  // Quản trị viên rời phòng nhật ký thao tác khi đóng trang nhật ký
+  @SubscribeMessage('leave_activity_logs')
+  async handleLeaveActivityLogs(@ConnectedSocket() client: Socket): Promise<void> {
+    const roomName = this.socketAccess.resolveActivityLogRoom(this.getUser(client));
+    if (roomName) {
+      await client.leave(roomName);
+    }
+  }
+
+  // Báo có nhật ký thao tác mới cho quản trị hệ thống và quản trị của đúng tòa nhà phát sinh sự kiện
+  notifyActivityLog(signal: ActivityLogSignal): void {
+    if (!this.server) return;
+    const payload = { ...signal, timestamp: Date.now() };
+    const rooms = signal.buildingId
+      ? [ACTIVITY_LOG_SYSTEM_ROOM, activityLogBuildingRoomName(signal.buildingId)]
+      : [ACTIVITY_LOG_SYSTEM_ROOM];
+    this.server.to(rooms).emit('ACTIVITY_LOG_NEW', payload);
+  }
+
   // Phát sóng trạng thái cảm biến phần cứng tủ đồ tới các client đang theo dõi trạm
   notifyHardwareStatus(lockerCode: string, eventData: HardwareStatusPayload): void {
-    const roomName = `locker_${normalizeCode(lockerCode)}`;
+    const roomName = lockerRoomName(lockerCode);
     this.logger.log(
       `Phát sự kiện HARDWARE_STATUS tới phòng ${roomName}: [${eventData.event}] Ngăn #${eventData.boxNumber}, Cửa: ${eventData.doorStatus ?? '-'}, Hàng: ${eventData.hasItem ?? '-'}`,
     );
@@ -190,7 +239,7 @@ export class NotificationsGateway
       createdAt: Date;
     },
   ): void {
-    const roomName = `building_${buildingId}`;
+    const roomName = buildingRoomName(buildingId);
     this.logger.log(
       `Phát sự kiện NEW_PENDING_RESIDENT tới phòng: ${roomName} cho cư dân ${resident.name}`,
     );
@@ -217,8 +266,8 @@ export class NotificationsGateway
       reason?: string;
     },
   ): void {
-    const buildingRoom = `building_${buildingId}`;
-    const residentRoom = `resident_${residentId}`;
+    const buildingRoom = buildingRoomName(buildingId);
+    const residentRoom = residentRoomName(residentId);
 
     const eventPayload = {
       type: 'RESIDENT_APPROVAL_RESULT',
@@ -243,7 +292,7 @@ export class NotificationsGateway
       reason?: string;
     },
   ): void {
-    const roomName = `locker_${normalizeCode(lockerCode)}`;
+    const roomName = lockerRoomName(lockerCode);
     const eventName = payload.status === 'CONFIRMED' ? 'DEPOSIT_CONFIRMED' : 'DEPOSIT_CANCELLED';
     this.server.to(roomName).emit(eventName, {
       lockerCode: normalizeCode(lockerCode),
@@ -254,7 +303,7 @@ export class NotificationsGateway
 
   // Báo tức thì cho cư dân đang mở ứng dụng rằng tài khoản vừa bị tạm khóa
   notifyAccountSuspended(residentId: string): void {
-    this.server.to(`resident_${residentId}`).emit('ACCOUNT_SUSPENDED', {
+    this.server.to(residentRoomName(residentId)).emit('ACCOUNT_SUSPENDED', {
       type: 'ACCOUNT_SUSPENDED',
       residentId,
       timestamp: new Date().toISOString(),
@@ -276,8 +325,8 @@ export class NotificationsGateway
       droppedOffAt: Date;
     },
   ): void {
-    const residentRoom = `resident_${residentId}`;
-    const buildingRoom = `building_${buildingId}`;
+    const residentRoom = residentRoomName(residentId);
+    const buildingRoom = buildingRoomName(buildingId);
 
     const { pinCode, ...publicInfo } = packageInfo;
     const title = `Bưu kiện mới tại Ngăn #${packageInfo.boxNumber}!`;
@@ -306,7 +355,7 @@ export class NotificationsGateway
     eventName: 'PACKAGE_EXPIRING' | 'PACKAGE_OVERDUE',
     payload: { packageId: string; trackingNumber: string; boxNumber: number },
   ): void {
-    this.server.to(`resident_${residentId}`).emit(eventName, {
+    this.server.to(residentRoomName(residentId)).emit(eventName, {
       type: eventName,
       ...payload,
       timestamp: new Date().toISOString(),
@@ -315,7 +364,7 @@ export class NotificationsGateway
 
   // Phát sóng thông báo chung tới toàn bộ cư dân và quản trị viên của tòa nhà
   broadcastToBuilding(buildingId: string, payload: any): void {
-    const roomName = `building_${buildingId}`;
+    const roomName = buildingRoomName(buildingId);
     this.logger.log(`Phát sự kiện SYSTEM_ANNOUNCEMENT tới phòng: ${roomName}`);
     this.server.to(roomName).emit('SYSTEM_ANNOUNCEMENT', payload);
   }
