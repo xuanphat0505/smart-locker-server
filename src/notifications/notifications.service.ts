@@ -243,16 +243,11 @@ export class NotificationsService {
     },
   ): Promise<void> {
     try {
-      // Tìm các quản trị viên của tòa nhà để lưu thông báo vào database
+      // Chỉ báo cho ban quản lý đúng tòa nhà, quản trị hệ thống không được xem hồ sơ cư dân
       const buildingAdmins = await this.userModel
         .find({
-          $or: [
-            {
-              buildingId: new Types.ObjectId(buildingId),
-              role: Role.BUILDING_ADMIN,
-            },
-            { role: Role.SYSTEM_ADMIN },
-          ],
+          buildingId: new Types.ObjectId(buildingId),
+          role: Role.BUILDING_ADMIN,
         })
         .select('_id')
         .lean()
