@@ -395,6 +395,7 @@ export class FaceVerificationService {
       score: number;
     } | null = null;
     let validCandidates = 0;
+    let bestScore = 0;
 
     for (const pkg of activePackages) {
       const resident = pkg.residentId as unknown as User;
@@ -412,6 +413,7 @@ export class FaceVerificationService {
         inputEmbedding,
         resident.faceAuth.embedding,
       );
+      bestScore = Math.max(bestScore, similarity);
 
       if (similarity >= FACE_MATCH_THRESHOLD) {
         if (!bestMatch || similarity > bestMatch.score) {
@@ -431,12 +433,13 @@ export class FaceVerificationService {
         isMatch: false,
         isReal: true,
         matchScore: 0,
+        bestScore: Math.round(bestScore * 1000) / 1000,
         livenessScore: Math.round(livenessResult.livenessScore * 1000) / 1000,
         threshold: FACE_MATCH_THRESHOLD,
         candidateCount: validCandidates,
         faceDetection: faceDetectionInfo,
         croppedFaceBase64,
-        message: `Khuôn mặt không trùng khớp với bất kỳ cư dân nào có đơn chờ tại tủ (${validCandidates} cư dân có Face ID)`,
+        message: `Khuôn mặt không trùng khớp với bất kỳ cư dân nào có đơn chờ tại tủ (${validCandidates} cư dân có Face ID, độ tương đồng cao nhất ${(bestScore * 100).toFixed(1)}%)`,
         inferenceTimeMs,
         dryRun: true,
       };

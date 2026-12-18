@@ -291,103 +291,77 @@ export class FaceDetectorService implements OnModuleInit {
     }
   }
 
-  // Căn chỉnh xoay ngang trục mắt và cắt khuôn mặt theo chuẩn ArcFace kích thước 112x112
-  async alignFace(
+  // Xoay ảnh quanh tâm và xuất ra buffer RAW để lấy đúng kích thước khung ảnh sau khi xoay
+  private async rotateToRaw(
     imageBuffer: Buffer,
-    landmarks: FacialLandmarks,
-  ): Promise<Buffer> {
+    rotationDeg: number,
+  ): Promise<{ data: Buffer; info: sharp.OutputInfo }> {
+    return sharp(imageBuffer)
+      .rotate(rotationDeg, { background: { r: 0, g: 0, b: 0 } })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+  }
+
+  // Căn chỉnh xoay ngang trục mắt và cắt khuôn mặt theo chuẩn ArcFace 112x112, ảnh được xoay ra buffer trước để lấy đúng kích thước sau xoay, sau đó thêm viền đen nếu vùng cắt vượt mép rồi mới cắt và resize
+  async alignFace(imageBuffer: Buffer, landmarks: FacialLandmarks): Promise<Buffer> {
     const meta = await sharp(imageBuffer).metadata();
     const origW = meta.width || YUNET_INPUT_SIZE;
     const origH = meta.height || YUNET_INPUT_SIZE;
 
     const eyeR = landmarks.rightEye;
     const eyeL = landmarks.leftEye;
-
     const dx = eyeL.x - eyeR.x;
     const dy = eyeL.y - eyeR.y;
     const eyeDist = Math.sqrt(dx * dx + dy * dy);
-    const angleRad = Math.atan2(dy, dx);
-    const angleDeg = (angleRad * 180) / Math.PI;
+    const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    const rotationDeg = Math.abs(angleDeg) > 0.5 ? -angleDeg : 0;
 
-    const eyeMidX = (eyeR.x + eyeL.x) / 2;
-    const eyeMidY = (eyeR.y + eyeL.y) / 2;
+    const rotated = await this.rotateToRaw(imageBuffer, rotationDeg);
+    const rotW = rotated.info.width;
+    const rotH = rotated.info.height;
 
-    const cropBoxSize = (112 / ARCFACE_REFERENCE_EYE_DIST) * eyeDist;
+    // Ánh xạ trung điểm hai mắt sang tọa độ của ảnh đã xoay
+    const rad = (rotationDeg * Math.PI) / 180;
+    const relX = (eyeR.x + eyeL.x) / 2 - origW / 2;
+    const relY = (eyeR.y + eyeL.y) / 2 - origH / 2;
+    const rotMidX = relX * Math.cos(rad) - relY * Math.sin(rad) + rotW / 2;
+    const rotMidY = relX * Math.sin(rad) + relY * Math.cos(rad) + rotH / 2;
 
-    let rotated = sharp(imageBuffer);
-    if (Math.abs(angleDeg) > 0.5) {
-      rotated = rotated.rotate(-angleDeg, {
+    const cropSize = Math.max(1, Math.round((112 / ARCFACE_REFERENCE_EYE_DIST) * eyeDist));
+    const cropLeft = Math.round(rotMidX - cropSize * ARCFACE_EYE_X_RATIO);
+    const cropTop = Math.round(rotMidY - cropSize * ARCFACE_EYE_Y_RATIO);
+
+    const padLeft = Math.max(0, -cropLeft);
+    const padTop = Math.max(0, -cropTop);
+    const padRight = Math.max(0, cropLeft + cropSize - rotW);
+    const padBottom = Math.max(0, cropTop + cropSize - rotH);
+
+    const padded = await sharp(rotated.data, {
+      raw: { width: rotW, height: rotH, channels: rotated.info.channels },
+    })
+      .extend({
+        top: padTop,
+        bottom: padBottom,
+        left: padLeft,
+        right: padRight,
         background: { r: 0, g: 0, b: 0 },
-      });
-    }
+      })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
 
-    const rotMeta = await rotated.metadata();
-    const rotW = rotMeta.width || origW;
-    const rotH = rotMeta.height || origH;
-
-    const origCx = origW / 2;
-    const origCy = origH / 2;
-    const rad = (-angleDeg * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-
-    const relX = eyeMidX - origCx;
-    const relY = eyeMidY - origCy;
-    const rotRelX = relX * cos - relY * sin;
-    const rotRelY = relX * sin + relY * cos;
-
-    const rotMidX = rotRelX + rotW / 2;
-    const rotMidY = rotRelY + rotH / 2;
-
-    const cropLeft = Math.round(rotMidX - cropBoxSize * ARCFACE_EYE_X_RATIO);
-    const cropTop = Math.round(rotMidY - cropBoxSize * ARCFACE_EYE_Y_RATIO);
-    const cropSize = Math.round(cropBoxSize);
-
-    let extractLeft = cropLeft;
-    let extractTop = cropTop;
-    let extractWidth = cropSize;
-    let extractHeight = cropSize;
-
-    let padLeft = 0;
-    let padTop = 0;
-    let padRight = 0;
-    let padBottom = 0;
-
-    if (extractLeft < 0) {
-      padLeft = -extractLeft;
-      extractLeft = 0;
-    }
-    if (extractTop < 0) {
-      padTop = -extractTop;
-      extractTop = 0;
-    }
-    if (extractLeft + extractWidth > rotW) {
-      padRight = extractLeft + extractWidth - rotW;
-      extractWidth = rotW - extractLeft;
-    }
-    if (extractTop + extractHeight > rotH) {
-      padBottom = extractTop + extractHeight - rotH;
-      extractHeight = rotH - extractTop;
-    }
-
-    let pipeline = rotated.extract({
-      left: Math.max(0, extractLeft),
-      top: Math.max(0, extractTop),
-      width: Math.max(1, extractWidth),
-      height: Math.max(1, extractHeight),
-    });
-
-    if (padLeft > 0 || padTop > 0 || padRight > 0 || padBottom > 0) {
-      pipeline = pipeline.extend({
-        top: Math.max(0, padTop),
-        bottom: Math.max(0, padBottom),
-        left: Math.max(0, padLeft),
-        right: Math.max(0, padRight),
-        background: { r: 0, g: 0, b: 0 },
-      });
-    }
-
-    return await pipeline
+    return await sharp(padded.data, {
+      raw: {
+        width: padded.info.width,
+        height: padded.info.height,
+        channels: padded.info.channels,
+      },
+    })
+      .extract({
+        left: cropLeft + padLeft,
+        top: cropTop + padTop,
+        width: cropSize,
+        height: cropSize,
+      })
       .resize(112, 112, { fit: 'fill' })
       .jpeg({ quality: 95 })
       .toBuffer();

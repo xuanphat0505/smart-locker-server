@@ -62,6 +62,8 @@ export interface CheckFaceMatchResult {
   isReal: boolean;
   livenessScore: number;
   matchScore: number;
+  // Độ tương đồng cao nhất giữa ảnh camera và các cư dân ứng viên, kể cả khi chưa đạt ngưỡng, dùng để gỡ lỗi
+  bestScore?: number;
   threshold: number;
   faceDetection?: FaceDetectionMetadata;
   croppedFaceBase64?: string;
